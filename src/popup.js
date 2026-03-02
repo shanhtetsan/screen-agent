@@ -1,0 +1,499 @@
+// popup.js — main controller for the Screen Agent popup UI
+
+import { initEngine, generateOutline, answerQuestion, getEngineStatus } from './llm.js';
+import { speak, stop as ttsStop, pause as ttsPause, resume as ttsResume, isPaused, loadPrefs, setRate } from './tts.js';
+import { init as asrInit, startListening, stopListening, isActive as asrIsActive } from './asr.js';
+
+// ── DOM refs ──────────────────────────────────────────────────────────────────
+const $ = id => document.getElementById(id);
+
+const modelBadge      = $('model-badge');
+const modelStatus     = $('model-status');
+const progressFill    = $('progress-fill');
+const loadLabelText   = $('load-label-text');
+const loadPct         = $('load-pct');
+
+const tabs            = document.querySelectorAll('.tab');
+
+const outlineEmpty    = $('outline-empty');
+const outlineContent  = $('outline-content');
+const btnAnalyse      = $('btn-analyse');
+const btnAnalyseNav   = $('btn-analyse-nav');
+
+const chatLog         = $('chat-log');
+const chatInput       = $('chat-input');
+const btnSend         = $('btn-send');
+const btnVoice        = $('btn-voice');
+const voiceStatus     = $('voice-status');
+const voiceTranscript = $('voice-transcript');
+
+const navEmpty        = $('nav-empty');
+const navContent      = $('nav-content');
+
+// ── State ─────────────────────────────────────────────────────────────────────
+let pageData = null;   // extracted page structure
+let chatHistory = [];  // { role, content }
+
+
+
+function setupTTSControls() {
+  const btnStop    = document.getElementById('btn-tts-stop');
+  const btnPause   = document.getElementById('btn-tts-pause');
+  const iconPause  = document.getElementById('icon-pause');
+  const iconResume = document.getElementById('icon-resume');
+  const speedSlider = document.getElementById('tts-speed');
+  const speedLabel  = document.getElementById('tts-speed-label');
+
+  btnStop.addEventListener('click', () => {
+    ttsStop();
+    iconPause.classList.remove('hidden');
+    iconResume.classList.add('hidden');
+    btnPause.setAttribute('aria-label', 'Pause speaking');
+  });
+
+  btnPause.addEventListener('click', () => {
+    if (isPaused()) {
+      ttsResume();
+      iconPause.classList.remove('hidden');
+      iconResume.classList.add('hidden');
+      btnPause.setAttribute('aria-label', 'Pause speaking');
+    } else {
+      ttsPause();
+      iconPause.classList.add('hidden');
+      iconResume.classList.remove('hidden');
+      btnPause.setAttribute('aria-label', 'Resume speaking');
+    }
+  });
+
+  speedSlider.addEventListener('input', () => {
+    const val = parseFloat(speedSlider.value);
+    speedLabel.textContent = val.toFixed(1) + '×';
+    setRate(val);
+    chrome.storage.local.set({ tts_rate: val });
+  });
+
+  chrome.storage.local.get('tts_rate', (prefs) => {
+    if (prefs.tts_rate) {
+      speedSlider.value = prefs.tts_rate;
+      speedLabel.textContent = parseFloat(prefs.tts_rate).toFixed(1) + '×';
+    }
+  });
+}
+
+// ── Boot ──────────────────────────────────────────────────────────────────────
+(async () => {
+  await loadPrefs();
+  setupTabs();
+  setupTTSControls();
+  setupOutlinePanel();
+  setupChatPanel();
+  setupNavPanel();
+  startModelLoad();
+})();
+
+// ── Model loading ─────────────────────────────────────────────────────────────
+async function startModelLoad() {
+  modelStatus.classList.remove('hidden');
+
+  await initEngine((pct, label) => {
+    progressFill.style.width = pct + '%';
+    loadLabelText.textContent = label;
+    loadPct.textContent = pct + '%';
+
+    if (pct >= 100) {
+      setTimeout(() => modelStatus.classList.add('hidden'), 1200);
+    }
+  });
+
+  const status = getEngineStatus();
+  if (status === 'ready') {
+    modelBadge.textContent = 'local LLM ✓';
+    modelBadge.classList.add('ready', '!text-emerald-600', '!border-emerald-200', '!bg-emerald-50');
+    speak('Screen Agent ready. Local model loaded.', { interrupt: true });
+  } else if (status === 'unavailable') {
+    modelBadge.textContent = 'heuristic mode';
+    speak('Screen Agent ready. Using heuristic mode — WebGPU not available.', { interrupt: true });
+  } else {
+    modelBadge.textContent = 'heuristic mode';
+  }
+}
+
+
+
+// ── Tab switching ─────────────────────────────────────────────────────────────
+function setupTabs() {
+  tabs.forEach(tab => {
+    tab.addEventListener('click', () => {
+      tabs.forEach(t => {
+        t.classList.remove('active', 'text-violet-600', 'border-violet-500');
+        t.classList.add('text-slate-400', 'border-transparent');
+        t.setAttribute('aria-selected', 'false');
+      });
+      tab.classList.add('active', 'text-violet-600', 'border-violet-500');
+      tab.classList.remove('text-slate-400', 'border-transparent');
+      tab.setAttribute('aria-selected', 'true');
+
+      const panelId = 'panel-' + tab.dataset.panel;
+      document.querySelectorAll('.panel').forEach(p => {
+        p.classList.remove('active');
+        p.classList.add('hidden');
+      });
+      const activePanel = document.getElementById(panelId);
+      activePanel.classList.add('active');
+      activePanel.classList.remove('hidden');
+    });
+
+    // Keyboard: arrow keys to move between tabs
+    tab.addEventListener('keydown', e => {
+      const allTabs = [...tabs];
+      const idx = allTabs.indexOf(e.currentTarget);
+      if (e.key === 'ArrowRight') allTabs[(idx + 1) % allTabs.length].focus();
+      if (e.key === 'ArrowLeft')  allTabs[(idx - 1 + allTabs.length) % allTabs.length].focus();
+    });
+  });
+}
+
+// ── Outline panel ─────────────────────────────────────────────────────────────
+function setupOutlinePanel() {
+  btnAnalyse.addEventListener('click', runAnalysis);
+}
+
+async function runAnalysis() {
+  btnAnalyse.disabled = true;
+  btnAnalyseNav && (btnAnalyseNav.disabled = true);
+  btnAnalyse.textContent = 'Analysing…';
+
+  try {
+    pageData = await extractFromPage();
+    await renderOutline();
+    renderNavPanel();
+  } catch (err) {
+    console.error(err);
+    appendSystemMsg('Failed to extract page content. Try refreshing the page.');
+  }
+
+  btnAnalyse.disabled = false;
+  btnAnalyse.textContent = 'Re-analyse';
+  btnAnalyseNav && (btnAnalyseNav.disabled = false);
+  btnAnalyseNav && (btnAnalyseNav.textContent = 'Re-analyse');
+}
+
+async function renderOutline() {
+  if (!pageData) return;
+
+  const raw = await generateOutline(pageData);
+  const lines = raw.split('\n');
+  let gistLine = '';
+  const outlineLines = [];
+
+  for (const line of lines) {
+    if (line.startsWith('GIST:')) gistLine = line.replace('GIST:', '').trim();
+    else if (line.trim().startsWith('-')) outlineLines.push(line);
+  }
+
+  // Build DOM
+  outlineContent.innerHTML = '';
+
+  // Gist card
+  if (gistLine) {
+    const gistCard = document.createElement('div');
+    gistCard.className = 'bg-violet-50 border border-violet-100 border-l-4 border-l-violet-500 rounded-lg px-3 py-2.5 text-sm text-slate-700 leading-relaxed';
+    gistCard.innerHTML = `<div class="text-xs font-semibold text-violet-500 uppercase tracking-widest mb-1.5" style="font-family:'IBM Plex Mono',monospace">Page Summary</div>${escHtml(gistLine)}`;
+    outlineContent.appendChild(gistCard);
+    speak('Page summary: ' + gistLine);
+  }
+
+  // Outline tree
+  if (outlineLines.length > 0) {
+    const tree = document.createElement('div');
+    tree.className = 'flex flex-col gap-1';
+
+    outlineLines.forEach(line => {
+      const isLevel2 = line.startsWith('  -') || line.startsWith('    -');
+      const isLevel3 = line.startsWith('      -');
+      const level = isLevel3 ? 3 : isLevel2 ? 2 : 1;
+      const text = line.replace(/^\s*-\s*/, '').trim();
+      if (!text) return;
+
+      // Find matching heading for jump
+      const matchHeading = pageData.headings.find(h =>
+        h.text.toLowerCase().includes(text.toLowerCase().slice(0, 20))
+      );
+
+      const item = document.createElement('div');
+      item.className = 'flex items-center gap-2 px-3 py-2 rounded-lg cursor-pointer hover:bg-slate-50 border border-transparent hover:border-slate-200 transition-all group';
+      item.dataset.level = level;
+      item.setAttribute('tabindex', '0');
+      item.setAttribute('role', 'button');
+      item.setAttribute('aria-label', `Jump to section: ${text}`);
+      item.innerHTML = `<span class="w-2 h-2 bg-violet-500 rounded-full flex-shrink-0" aria-hidden="true"></span><span class="text-sm text-slate-700 flex-1 truncate">${escHtml(text)}</span>${matchHeading ? '<span class="text-xs text-slate-300 opacity-0 group-hover:opacity-100" aria-hidden="true">↵</span>' : ''}`;
+
+      if (matchHeading) {
+        item.addEventListener('click', () => jumpToXPath(matchHeading.xpath));
+        item.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') jumpToXPath(matchHeading.xpath); });
+      }
+
+      tree.appendChild(item);
+    });
+
+    outlineContent.appendChild(tree);
+  }
+
+  // Fallback: use headings directly if LLM produced nothing
+  if (outlineLines.length === 0 && pageData.headings.length > 0) {
+    const tree = document.createElement('div');
+    tree.className = 'flex flex-col gap-1';
+    pageData.headings.slice(0, 10).forEach(h => {
+      const item = document.createElement('div');
+      item.className = 'flex items-center gap-2 px-3 py-2 rounded-lg cursor-pointer hover:bg-slate-50 border border-transparent hover:border-slate-200 transition-all group';
+      item.dataset.level = Math.min(h.level, 3);
+      item.setAttribute('tabindex', '0');
+      item.setAttribute('role', 'button');
+      item.setAttribute('aria-label', `Jump to: ${h.text}`);
+      item.innerHTML = `<span class="w-2 h-2 bg-violet-500 rounded-full flex-shrink-0" aria-hidden="true"></span><span class="text-sm text-slate-700 flex-1 truncate">${escHtml(h.text)}</span><span class="text-xs text-slate-300 opacity-0 group-hover:opacity-100" aria-hidden="true">↵</span>`;
+      item.addEventListener('click', () => jumpToXPath(h.xpath));
+      item.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') jumpToXPath(h.xpath); });
+      tree.appendChild(item);
+    });
+    outlineContent.appendChild(tree);
+  }
+
+  outlineEmpty.style.display = 'none';
+  outlineContent.style.display = 'flex';
+}
+
+// ── Q&A / Chat panel ──────────────────────────────────────────────────────────
+function setupChatPanel() {
+  btnSend.addEventListener('click', sendQuestion);
+  chatInput.addEventListener('keydown', e => {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      sendQuestion();
+    }
+  });
+
+  // Voice input
+  asrInit(
+    (transcript, isFinal) => {
+      chatInput.value = transcript;
+      voiceTranscript.textContent = transcript;
+      if (isFinal) {
+        voiceStatus.classList.add('hidden');
+        sendQuestion();
+        stopListening();
+        btnVoice.classList.remove('active', 'bg-red-500', 'text-white', 'border-red-500');
+        btnVoice.setAttribute('aria-label', 'Start voice input');
+      }
+    },
+    (_result, error) => {
+      voiceStatus.classList.add('hidden');
+      btnVoice.classList.remove('active', 'bg-red-500', 'text-white', 'border-red-500');
+      btnVoice.setAttribute('aria-label', 'Start voice input');
+      if (error && error !== 'no-speech') appendSystemMsg('Voice input error: ' + error);
+    }
+  );
+
+  btnVoice.addEventListener('click', () => {
+    if (asrIsActive()) {
+      stopListening();
+      btnVoice.classList.remove('active', 'bg-red-500', 'text-white', 'border-red-500');
+      btnVoice.setAttribute('aria-label', 'Start voice input');
+      voiceStatus.classList.add('hidden');
+    } else {
+      btnVoice.classList.add('active', 'bg-red-500', 'text-white', 'border-red-500');
+      btnVoice.setAttribute('aria-label', 'Stop voice input');
+      voiceStatus.classList.remove('hidden');
+      voiceTranscript.textContent = '';
+      startListening();
+    }
+  });
+}
+
+async function sendQuestion() {
+  const question = chatInput.value.trim();
+  if (!question) return;
+
+  chatInput.value = '';
+
+  // Ensure we have page data
+  if (!pageData) {
+    appendMsg('user', question);
+    const typing = appendTyping();
+    pageData = await extractFromPage();
+    typing.remove();
+    if (!pageData) {
+      appendMsg('assistant', "I couldn't read this page. Please refresh and try again.");
+      return;
+    }
+  } else {
+    appendMsg('user', question);
+  }
+
+  const typing = appendTyping();
+  chatHistory.push({ role: 'user', content: question });
+
+  try {
+    const { answer, sourceText, sourceXPath } = await answerQuestion(question, pageData);
+    typing.remove();
+    appendMsg('assistant', answer, sourceText, sourceXPath);
+    chatHistory.push({ role: 'assistant', content: answer });
+    speak(answer, { interrupt: true });
+  } catch (err) {
+    typing.remove();
+    appendMsg('assistant', 'Sorry, something went wrong answering that question.');
+  }
+}
+
+function appendMsg(role, text, sourceText, sourceXPath) {
+  const msg = document.createElement('div');
+  msg.className = role === 'user'
+    ? 'flex justify-end'
+    : 'flex justify-start';
+
+  const bubble = document.createElement('div');
+  bubble.className = role === 'user'
+    ? 'max-w-[85%] px-3 py-2 rounded-2xl rounded-br-sm bg-violet-600 text-white text-sm leading-relaxed'
+    : 'max-w-[85%] px-3 py-2 rounded-2xl rounded-bl-sm bg-slate-100 text-slate-800 text-sm leading-relaxed';
+  bubble.textContent = text;
+
+  if (sourceText && sourceXPath) {
+    const src = document.createElement('div');
+    src.className = 'mt-1.5 text-xs text-violet-400 cursor-pointer underline decoration-dotted hover:text-violet-600';
+    src.setAttribute('role', 'button');
+    src.setAttribute('tabindex', '0');
+    src.setAttribute('aria-label', `Jump to source: ${sourceText}`);
+    src.textContent = `↗ "${sourceText}"`;
+    src.addEventListener('click', () => jumpToXPath(sourceXPath));
+    src.addEventListener('keydown', e => { if (e.key === 'Enter') jumpToXPath(sourceXPath); });
+    bubble.appendChild(src);
+  }
+
+  msg.appendChild(bubble);
+  chatLog.appendChild(msg);
+  chatLog.scrollTop = chatLog.scrollHeight;
+}
+
+function appendTyping() {
+  const msg = document.createElement('div');
+  msg.className = 'flex justify-start';
+  msg.innerHTML = `<div class="flex gap-1 px-3 py-2.5 bg-slate-100 rounded-2xl rounded-bl-sm" aria-label="Thinking"><div class="typing-dot"></div><div class="typing-dot"></div><div class="typing-dot"></div></div>`;
+  chatLog.appendChild(msg);
+  chatLog.scrollTop = chatLog.scrollHeight;
+  return msg;
+}
+
+function appendSystemMsg(text) {
+  const el = document.createElement('div');
+  el.className = 'text-center text-xs text-slate-300 py-1';
+  el.textContent = text;
+  chatLog.appendChild(el);
+}
+
+// ── Navigate panel ────────────────────────────────────────────────────────────
+function setupNavPanel() {
+  btnAnalyseNav.addEventListener('click', async () => {
+    if (!pageData) pageData = await extractFromPage();
+    renderNavPanel();
+  });
+}
+
+function renderNavPanel() {
+  if (!pageData) return;
+  navContent.innerHTML = '';
+
+  // Landmarks section
+  if (pageData.landmarks.length > 0) {
+    const label = document.createElement('div');
+    label.className = 'text-xs font-semibold text-slate-400 uppercase tracking-widest mt-3 mb-1.5 first:mt-0';
+    label.textContent = 'Landmarks';
+    navContent.appendChild(label);
+
+    const chips = document.createElement('div');
+    chips.className = 'flex flex-wrap gap-1.5';
+    pageData.landmarks.forEach(lm => {
+      const chip = document.createElement('button');
+      chip.className = 'text-xs px-3 py-1.5 rounded-full border border-teal-200 text-teal-600 bg-teal-50 hover:bg-teal-500 hover:text-white hover:border-teal-500 transition-colors cursor-pointer';
+      chip.textContent = lm.label || lm.role;
+      chip.setAttribute('aria-label', `Jump to ${lm.role}: ${lm.label}`);
+      chip.addEventListener('click', () => { jumpToXPath(lm.xpath); speak('Jumping to ' + lm.label); });
+      chips.appendChild(chip);
+    });
+    navContent.appendChild(chips);
+  }
+
+  // Headings section
+  if (pageData.headings.length > 0) {
+    const label = document.createElement('div');
+    label.className = 'text-xs font-semibold text-slate-400 uppercase tracking-widest mt-3 mb-1.5 first:mt-0';
+    label.textContent = 'Headings';
+    navContent.appendChild(label);
+
+    const chips = document.createElement('div');
+    chips.className = 'flex flex-wrap gap-1.5';
+    pageData.headings.slice(0, 12).forEach(h => {
+      const chip = document.createElement('button');
+      chip.className = 'text-xs px-3 py-1.5 rounded-full border border-slate-200 text-slate-500 bg-white hover:bg-violet-600 hover:text-white hover:border-violet-600 transition-colors cursor-pointer';
+      chip.textContent = `H${h.level} · ${h.text.slice(0, 30)}`;
+      chip.setAttribute('aria-label', `Jump to heading: ${h.text}`);
+      chip.addEventListener('click', () => { jumpToXPath(h.xpath); speak('Jumping to ' + h.text); });
+      chips.appendChild(chip);
+    });
+    navContent.appendChild(chips);
+  }
+
+  // Links section
+  if (pageData.links.length > 0) {
+    const label = document.createElement('div');
+    label.className = 'text-xs font-semibold text-slate-400 uppercase tracking-widest mt-3 mb-1.5 first:mt-0';
+    label.textContent = `Links (${pageData.links.length})`;
+    navContent.appendChild(label);
+
+    const list = document.createElement('div');
+    list.className = 'flex flex-col gap-1';
+    pageData.links.slice(0, 20).forEach(link => {
+      const item = document.createElement('div');
+      item.className = 'flex items-center gap-2 px-2 py-1.5 rounded-lg cursor-pointer hover:bg-slate-50 border border-transparent hover:border-slate-200 transition-all group';
+      item.setAttribute('role', 'link');
+      item.setAttribute('tabindex', '0');
+      item.setAttribute('aria-label', `Navigate to link: ${link.text}`);
+      item.innerHTML = `<span class="w-1.5 h-1.5 bg-violet-400 rounded-full flex-shrink-0" aria-hidden="true"></span><span class="text-sm text-slate-700 flex-1 truncate">${escHtml(link.text)}</span><span class="text-xs text-slate-300 truncate max-w-[120px]" aria-hidden="true">${escHtml(new URL(link.href).hostname)}</span>`;
+      item.addEventListener('click', () => {
+        jumpToXPath(link.xpath);
+        speak('Jumping to link: ' + link.text);
+      });
+      item.addEventListener('keydown', e => { if (e.key === 'Enter') item.click(); });
+      list.appendChild(item);
+    });
+    navContent.appendChild(list);
+  }
+
+  navEmpty.style.display = 'none';
+  navContent.style.display = 'block';
+}
+
+// ── Shared helpers ────────────────────────────────────────────────────────────
+
+async function extractFromPage() {
+  return new Promise((resolve) => {
+    chrome.runtime.sendMessage({ target: 'content', type: 'EXTRACT_PAGE' }, (resp) => {
+      if (chrome.runtime.lastError || !resp?.ok) {
+        resolve(null);
+      } else {
+        resolve(resp.data);
+      }
+    });
+  });
+}
+
+function jumpToXPath(xpath) {
+  chrome.runtime.sendMessage({ target: 'content', type: 'SCROLL_TO_XPATH', xpath });
+  window.close(); // close popup so user sees the page
+}
+
+function escHtml(str) {
+  return String(str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
