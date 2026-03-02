@@ -59,7 +59,7 @@ Click **Code → Download ZIP** on this page, then unzip it anywhere on your com
 1. Navigate to any web page.
 2. Click the Screen Agent toolbar icon.
 3. On first launch, the extension will download the local language model (~1.5 GB). A progress bar shows the download. Subsequent opens are instant.
-4. Click **"Analyse page"** on the Outline or Navigate tab to scan the current page.
+4. Click **"Analyze page"** on the Outline or Navigate tab to scan the current page.
 5. Switch to the **Q&A** tab and type or speak a question.
 
 ---

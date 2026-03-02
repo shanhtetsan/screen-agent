@@ -17,8 +17,8 @@ const tabs            = document.querySelectorAll('.tab');
 
 const outlineEmpty    = $('outline-empty');
 const outlineContent  = $('outline-content');
-const btnAnalyse      = $('btn-analyse');
-const btnAnalyseNav   = $('btn-analyse-nav');
+const btnAnalyze      = $('btn-analyze');
+const btnAnalyzeNav   = $('btn-analyze-nav');
 
 const chatLog         = $('chat-log');
 const chatInput       = $('chat-input');
@@ -155,13 +155,13 @@ function setupTabs() {
 
 // ── Outline panel ─────────────────────────────────────────────────────────────
 function setupOutlinePanel() {
-  btnAnalyse.addEventListener('click', runAnalysis);
+  btnAnalyze.addEventListener('click', runAnalysis);
 }
 
 async function runAnalysis() {
-  btnAnalyse.disabled = true;
-  btnAnalyseNav && (btnAnalyseNav.disabled = true);
-  btnAnalyse.textContent = 'Analysing…';
+  btnAnalyze.disabled = true;
+  btnAnalyzeNav && (btnAnalyzeNav.disabled = true);
+  btnAnalyze.textContent = 'Analyzing…';
 
   try {
     pageData = await extractFromPage();
@@ -172,10 +172,10 @@ async function runAnalysis() {
     appendSystemMsg('Failed to extract page content. Try refreshing the page.');
   }
 
-  btnAnalyse.disabled = false;
-  btnAnalyse.textContent = 'Re-analyse';
-  btnAnalyseNav && (btnAnalyseNav.disabled = false);
-  btnAnalyseNav && (btnAnalyseNav.textContent = 'Re-analyse');
+  btnAnalyze.disabled = false;
+  btnAnalyze.textContent = 'Re-analyze';
+  btnAnalyzeNav && (btnAnalyzeNav.disabled = false);
+  btnAnalyzeNav && (btnAnalyzeNav.textContent = 'Re-analyze');
 }
 
 async function renderOutline() {
@@ -391,7 +391,7 @@ function appendSystemMsg(text) {
 
 // ── Navigate panel ────────────────────────────────────────────────────────────
 function setupNavPanel() {
-  btnAnalyseNav.addEventListener('click', async () => {
+  btnAnalyzeNav.addEventListener('click', async () => {
     if (!pageData) pageData = await extractFromPage();
     renderNavPanel();
   });
