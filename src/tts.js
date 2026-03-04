@@ -1,13 +1,28 @@
 // tts.js — Text-to-Speech helper using Chrome's built-in TTS API
+// tts.js — Text-to-Speech helper using Chrome's built-in TTS API
 
+// NOTE: Chrome's TTS API has no native pause/resume support.
+// Pause is simulated by stopping playback and saving the current utterance
+// in _pendingText. Resume re-speaks from the beginning of that utterance.
+// This means mid-sentence pausing will restart from the beginning of the
+// sentence, not the exact word where it stopped — a Chrome API limitation.
 let _rate = 1.2;
 let _pitch = 1.0;
 let _enabled = true;
 let _speaking = false;
 let _paused = false;
 let _pendingText = null;
+let _currentText = null;
 
-export function setRate(r) { _rate = r; }
+export function setRate(r) { _rate = r;
+  // Chrome TTS API can't change rate mid-utterance - restart is only option
+  // current text is saved by speak() so we know what to re-speak
+  if(_speaking && _currentText){
+    chrome.tts.stop();
+    _speaking = false;
+    speak(_currentText, {interrupt : true});
+  }
+ }
 export function setPitch(p) { _pitch = p; }
 export function setEnabled(v) { _enabled = v; }
 export function isSpeaking() { return _speaking; }
@@ -19,7 +34,10 @@ export function speak(text, { interrupt = false } = {}) {
     _pendingText = text;
     return;
   }
+ 
   if (interrupt) chrome.tts.stop();
+
+  _currentText = text; // tracks what's actively playing
 
   _speaking = true;
   _pendingText = null;
@@ -40,10 +58,12 @@ export function stop() {
   _speaking = false;
   _paused = false;
   _pendingText = null;
+  _currentText = null;
 }
 
 export function pause() {
   if (!_speaking || _paused) return;
+  _pendingText = _currentText; // store current text to resume later
   chrome.tts.stop();
   _paused = true;
   _speaking = false;

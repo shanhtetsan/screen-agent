@@ -7,16 +7,18 @@ function copyStaticPlugin() {
   return {
     name: 'copy-static',
     writeBundle() {
-      fs.mkdirSync('dist/icons', { recursive: true });
-      fs.readdirSync('icons').forEach(f =>
-        fs.copyFileSync(`icons/${f}`, `dist/icons/${f}`)
-      );
-
-      // Copy manifest, fix paths
-      const manifest = JSON.parse(fs.readFileSync('manifest.json', 'utf-8'));
-      fs.writeFileSync('dist/manifest.json', JSON.stringify(manifest, null, 2));
-    },
-  };
+      if (fs.existsSync('icons')) {
+        fs.mkdirSync('dist/icons', { recursive: true });
+        fs.readdirSync('icons').forEach(f =>
+          fs.copyFileSync(`icons/${f}`, `dist/icons/${f}`)
+        );
+      }
+    
+    fs.writeFileSync("dist/manifest.json",JSON.stringify(
+      JSON.parse(fs.readFileSync("manifest.json","utf-8")),null,2
+    ));
+  }
+}
 }
 
 export default defineConfig({
@@ -43,4 +45,4 @@ export default defineConfig({
       },
     },
   },
-});
+})

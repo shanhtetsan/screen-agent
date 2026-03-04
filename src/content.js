@@ -53,7 +53,19 @@
         href: el.href,
         xpath: getXPath(el),
       }))
-      .filter(l => l.text.length > 1 && !l.href.startsWith('javascript') && !l.href.startsWith('#'))
+      // .filter(l => l.text.length > 1 && !l.href.startsWith('javascript') && !l.href.startsWith('#'))
+      .filter(l => {
+        if(l.text.length <= 1) return false;
+        try{
+          const u = new URL(l.href);
+          // only allow standard web URLs - blocks js:, data:, blob:, etc.
+          return u.protocol === "http:" || u.protocol === "https:";
+
+        } catch {
+          return false;
+        }
+      }
+    )
       .slice(0, 40);
 
     // --- Text segments for LLM context ---
@@ -86,15 +98,19 @@
     const mainEl = doc.querySelector('main,[role="main"],article') || doc.body;
     const gistText = (mainEl.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 2000);
 
-    return {
-      title: doc.title,
-      url: location.href,
-      gistText,
-      headings,
-      landmarks,
-      links,
-      segments,
-    };
+   const deduped = segments.filter((s, i) =>
+  !segments.some((other, j) => j !== i && other.text.includes(s.text))
+);
+
+return {
+  title: doc.title,
+  url: location.href,
+  gistText,
+  headings,
+  landmarks,
+  links,
+  segments: deduped,
+};
   }
 
   /** Scroll to the element identified by xpath */
@@ -105,30 +121,49 @@
       if (el) {
         el.scrollIntoView({ behavior: 'smooth', block: 'center' });
         el.setAttribute('tabindex', '-1');
-        el.focus({ preventScroll: true });
         // brief highlight
         const prev = el.style.outline;
         el.style.outline = '3px solid #7c6af7';
         setTimeout(() => { el.style.outline = prev; }, 1800);
         return true;
       }
-    } catch (_) {}
+      console.warn('[ScreenAgent] No element matched xpath:', xpath);
+    } catch (e) {
+      console.error('[ScreenAgent] scrollToXPath error:', e, '\nxpath:', xpath);
+    }
     return false;
   }
 
   /** Simple xpath generator (id-shortcut or positional) */
+  function idXPath(id) {
+    return `//*[@id = '${id.replace(/'/g, "\\'")}']`;
+  }
+
   function getXPath(el) {
-    if (el.id) return `//*[@id="${el.id}"]`;
+    // 1. Element itself has an id
+    if (el.id) return idXPath(el.id);
+
+    // 2. A descendant has an id (e.g. Wikipedia: <h2><span id="History">)
+    const idChild = el.querySelector('[id]');
+    if (idChild) return idXPath(idChild.id);
+
+    // 3. Positional path — anchor at the nearest ancestor with an id
     const parts = [];
-    while (el && el.nodeType === Node.ELEMENT_NODE) {
+    let cur = el;
+    while (cur && cur.nodeType === Node.ELEMENT_NODE) {
       let index = 1;
-      let sib = el.previousSibling;
+      let sib = cur.previousSibling;
       while (sib) {
-        if (sib.nodeType === Node.ELEMENT_NODE && sib.tagName === el.tagName) index++;
+        if (sib.nodeType === Node.ELEMENT_NODE && sib.tagName === cur.tagName) index++;
         sib = sib.previousSibling;
       }
-      parts.unshift(`${el.tagName.toLowerCase()}[${index}]`);
-      el = el.parentNode;
+      parts.unshift(`${cur.tagName.toLowerCase()}[${index}]`);
+      if (cur.parentNode?.id) {
+        // anchor at the parent with an id — much more stable than a full absolute path
+        parts.unshift(`//*[@id = '${cur.parentNode.id.replace(/'/g, "\\'")}']`);
+        return parts.join('/');
+      }
+      cur = cur.parentNode;
     }
     return '/' + parts.join('/');
   }

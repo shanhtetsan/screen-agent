@@ -14,12 +14,17 @@ let engineStatus = 'idle'; // idle | loading | ready | error | unavailable
 export function getEngineStatus() { return engineStatus; }
 
 /**
- * Initialise WebLLM.  Calls progressCb(pct, label) as model loads.
+ * Initialize WebLLM.  Calls progressCb(pct, label) as model loads.
  * Resolves true on success, false on failure.
  */
 export async function initEngine(progressCb) {
+  let _loadingPromise = null;
   if (engineStatus === 'ready') return true;
-  if (engineStatus === 'loading') return false;
+  if (engineStatus === 'loading') {
+    // If already loading, return the existing promise to avoid duplicate inits
+    return _loadingPromise;
+  } 
+
 
   // Check WebGPU availability
   if (!navigator.gpu) {
@@ -28,9 +33,10 @@ export async function initEngine(progressCb) {
     return false;
   }
 
-  try {
+ _loadingPromise = (async () => {
+   try {
     engineStatus = 'loading';
-    progressCb && progressCb(0, 'Initialising local model…');
+    progressCb && progressCb(0, 'Initializing local model…');
 
     engine = await CreateMLCEngine(MODEL_ID, {
       initProgressCallback: (report) => {
@@ -48,6 +54,8 @@ export async function initEngine(progressCb) {
     progressCb && progressCb(100, 'Model failed to load — using heuristic mode');
     return false;
   }
+})();
+return _loadingPromise;
 }
 
 /**
@@ -81,7 +89,7 @@ export async function generateOutline(pageData) {
  * Answer a question grounded in page content.
  * Returns { answer, sourceText, sourceXPath }
  */
-export async function answerQuestion(question, pageData) {
+export async function answerQuestion(question, pageData, history=[]) {
   // Retrieve best-matching segments
   const context = retrieveSegments(question, pageData.segments, 6);
   const contextStr = context.map((s, i) => `[${i+1}] (${s.tag}): ${s.text}`).join('\n\n');
@@ -92,6 +100,7 @@ export async function answerQuestion(question, pageData) {
       const reply = await engine.chat.completions.create({
         messages: [
           { role: 'system', content: SYSTEM_QA },
+          ...history.slice(-4), // last 2 exchanges (4 messages) to stay withing token budget
           { role: 'user', content: prompt },
         ],
         temperature: 0.3,
@@ -178,6 +187,23 @@ function retrieveSegments(query, segments, topK) {
   return scored.slice(0, topK);
 }
 
+// function tokenize(str) {
+//   return str.toLowerCase().replace(/[^a-z0-9\s]/g, '').split(/\s+/).filter(Boolean);
+// }
+
+const STOP_WORDS = new Set([
+  'the','a','an','is','are','was','were','it','this','that',
+  'of','in','to','and','or','for','on','at','by','with',
+  'as','be','has','had','have','do','did','will','would',
+  'could','should','may','might','from','but','not','what',
+  'which','who','how','when','where','there','their','they'
+]);
+
 function tokenize(str) {
-  return str.toLowerCase().replace(/[^a-z0-9\s]/g, '').split(/\s+/).filter(Boolean);
+  return str
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, '')
+    .split(/\s+/)
+    .filter(w => w && !STOP_WORDS.has(w));
 }
+

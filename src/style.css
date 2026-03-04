@@ -8,6 +8,15 @@
 .tab { background: none; border: none; cursor: pointer; }
 .tab.active { color: #7c3aed; border-bottom-color: #7c3aed; }
 
+/* Focus state for accessibility */
+
+[role="button"]:focus-visible ,
+button:focus-visible,
+[tabindex="0"]:focus-visible {
+  outline: 3px solid #7c3aed;
+  outline-offset: 2px;
+}
+
 /* model-badge ready state */
 .model-badge.ready {
   color: #059669;

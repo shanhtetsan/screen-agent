@@ -37,19 +37,15 @@ let chatHistory = [];  // { role, content }
 
 
 function setupTTSControls() {
-  const btnStop    = document.getElementById('btn-tts-stop');
+
   const btnPause   = document.getElementById('btn-tts-pause');
   const iconPause  = document.getElementById('icon-pause');
   const iconResume = document.getElementById('icon-resume');
   const speedSlider = document.getElementById('tts-speed');
   const speedLabel  = document.getElementById('tts-speed-label');
+  let _rateDebounce = null; // prevent TTS restart on every px of slider drag
 
-  btnStop.addEventListener('click', () => {
-    ttsStop();
-    iconPause.classList.remove('hidden');
-    iconResume.classList.add('hidden');
-    btnPause.setAttribute('aria-label', 'Pause speaking');
-  });
+
 
   btnPause.addEventListener('click', () => {
     if (isPaused()) {
@@ -68,14 +64,25 @@ function setupTTSControls() {
   speedSlider.addEventListener('input', () => {
     const val = parseFloat(speedSlider.value);
     speedLabel.textContent = val.toFixed(1) + '×';
-    setRate(val);
-    chrome.storage.local.set({ tts_rate: val });
+    speedLabel.setAttribute("aria-valuetext",val.toFixed(1) + " times");
+    // setRate(val);
+    // chrome.storage.local.set({ tts_rate: val });
+
+    // Debounce rate changes to avoid overwhelming TTS engine
+
+    clearTimeout(_rateDebounce);
+    _rateDebounce  = setTimeout(() => {
+      setRate(val);
+      chrome.storage.local.set({ tts_rate: val });
+    }, 300); // wait 300ms after user stops dragging before applying new rate
+
   });
 
   chrome.storage.local.get('tts_rate', (prefs) => {
     if (prefs.tts_rate) {
       speedSlider.value = prefs.tts_rate;
       speedLabel.textContent = parseFloat(prefs.tts_rate).toFixed(1) + '×';
+      speedSlider.setAttribute("aria-valuetext",parseFloat(prefs.tts_rate).toFixed(1)+"times");
     }
   });
 }
@@ -165,6 +172,15 @@ async function runAnalysis() {
 
   try {
     pageData = await extractFromPage();
+    if(!pageData){
+      appendSystemMsg("Could not read this page. Try refreshing and reopening the extension.");
+      speak("Could not read this page. Try refreshing.",{interrupt: true});
+      btnAnalyze.disabled = false;
+      btnAnalyze.textContent = "Analyze page";
+      btnAnalyzeNav && (btnAnalyzeNav.disabled = false);
+      btnAnalyzeNav && (btnAnalyzeNav.textContent = "Analyze page");
+      return;
+    }
     await renderOutline();
     renderNavPanel();
   } catch (err) {
@@ -289,7 +305,14 @@ function setupChatPanel() {
       voiceStatus.classList.add('hidden');
       btnVoice.classList.remove('active', 'bg-red-500', 'text-white', 'border-red-500');
       btnVoice.setAttribute('aria-label', 'Start voice input');
-      if (error && error !== 'no-speech') appendSystemMsg('Voice input error: ' + error);
+      // if (error && error !== 'no-speech') appendSystemMsg('Voice input error: ' + error);
+      if(error === "not allowed"){
+        // user denied microphone - give actionable instruction 
+        appendSystemMsg("Microphone access denied. Allow it in Chrome settings and try again.");
+        speak("Microphone access denied. Please allow microphone in Chrome settings.",{interrupt : true});
+      } else if (error && error !== "no-speech"){
+        appendSystemMsg("Voice input error: " + error);
+      }
     }
   );
 
@@ -333,7 +356,7 @@ async function sendQuestion() {
   chatHistory.push({ role: 'user', content: question });
 
   try {
-    const { answer, sourceText, sourceXPath } = await answerQuestion(question, pageData);
+    const { answer, sourceText, sourceXPath } = await answerQuestion(question, pageData,chatHistory);
     typing.remove();
     appendMsg('assistant', answer, sourceText, sourceXPath);
     chatHistory.push({ role: 'assistant', content: answer });
@@ -391,7 +414,8 @@ function appendSystemMsg(text) {
 
 // ── Navigate panel ────────────────────────────────────────────────────────────
 function setupNavPanel() {
-  btnAnalyzeNav.addEventListener('click', async () => {
+  // btnAnalyzeNav may be null if the nav panel hasn't rendered yet, so we check before adding listener
+  btnAnalyzeNav?.addEventListener('click', async () => {
     if (!pageData) pageData = await extractFromPage();
     renderNavPanel();
   });
@@ -456,7 +480,8 @@ function renderNavPanel() {
       item.setAttribute('role', 'link');
       item.setAttribute('tabindex', '0');
       item.setAttribute('aria-label', `Navigate to link: ${link.text}`);
-      item.innerHTML = `<span class="w-1.5 h-1.5 bg-violet-400 rounded-full flex-shrink-0" aria-hidden="true"></span><span class="text-sm text-slate-700 flex-1 truncate">${escHtml(link.text)}</span><span class="text-xs text-slate-300 truncate max-w-[120px]" aria-hidden="true">${escHtml(new URL(link.href).hostname)}</span>`;
+      item.innerHTML = `<span class="w-1.5 h-1.5 bg-violet-400 rounded-full flex-shrink-0" aria-hidden="true"></span><span class="text-sm text-slate-700 flex-1 truncate">${escHtml(link.text)}</span><span class="text-xs text-slate-300 truncate max-w-[120px]" aria-hidden="true"> ${escHtml((() => { try { return new URL(link.href).hostname; } catch { return link.href.slice(0, 30); } })())}
+</span>`;
       item.addEventListener('click', () => {
         jumpToXPath(link.xpath);
         speak('Jumping to link: ' + link.text);
@@ -473,21 +498,64 @@ function renderNavPanel() {
 
 // ── Shared helpers ────────────────────────────────────────────────────────────
 
+// async function extractFromPage() {
+//   return new Promise((resolve) => {
+//     chrome.runtime.sendMessage({ target: 'content', type: 'EXTRACT_PAGE' }, (resp) => {
+//       if (chrome.runtime.lastError || !resp?.ok) {
+//         resolve(null);
+//       } else {
+//         resolve(resp.data);
+//       }
+//     });
+//   });
+// }
+
 async function extractFromPage() {
   return new Promise((resolve) => {
-    chrome.runtime.sendMessage({ target: 'content', type: 'EXTRACT_PAGE' }, (resp) => {
-      if (chrome.runtime.lastError || !resp?.ok) {
-        resolve(null);
+    chrome.runtime.sendMessage({target: "content",type: "PING"},(pingResp) => {
+      if(chrome.runtime.lastError || !pingResp?.ok) {
+        // Content script not ready - inject it manually
+        chrome.tabs.query({active: true, currentWindow: true}, (tabs) => {
+          if(!tabs[0]?.id) {resolve(null); return;}
+          chrome.scripting.executeScript(
+            {target: {tabId: tabs[0].id}, files:["content.js"]},
+            () => {
+              if(chrome.runtime.lastError) {resolve(null); return;} 
+              // small delay to let content script initialize
+              setTimeout(() => {
+                chrome.runtime.sendMessage({target: "content",type: "EXTRACT_PAGE"},(resp) => {
+                  if(chrome.runtime.lastError || !resp?.ok) resolve (null);
+                  else resolve(resp.data);
+                } );
+              },200);
+            }
+          )
+        })
       } else {
-        resolve(resp.data);
+        // content script ready - extract immediately
+        chrome.runtime.sendMessage({target: "content",type: "EXTRACT_PAGE"},(resp) => {
+          if(chrome.runtime.lastError || !resp?.ok) resolve(null);
+          else resolve (resp.data);
+        })
       }
-    });
-  });
+    })
+  } )
 }
 
 function jumpToXPath(xpath) {
-  chrome.runtime.sendMessage({ target: 'content', type: 'SCROLL_TO_XPATH', xpath });
-  window.close(); // close popup so user sees the page
+  chrome.runtime.sendMessage({ target: 'content', type: 'SCROLL_TO_XPATH', xpath },
+    (resp) => {
+      if (chrome.runtime.lastError) {
+        console.error('[ScreenAgent] jumpToXPath relay error:', chrome.runtime.lastError.message, '\nxpath:', xpath);
+        speak("Could not reach the page. Try refreshing.", { interrupt: true });
+        return;
+      }
+      console.log('[ScreenAgent] SCROLL_TO_XPATH resp:', resp, '\nxpath:', xpath);
+      if (!resp?.ok) {
+        speak("Could not find that section on the page.", { interrupt: true });
+      }
+    }
+  )
 }
 
 function escHtml(str) {
