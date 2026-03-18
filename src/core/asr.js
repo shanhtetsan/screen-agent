@@ -12,8 +12,19 @@ export function init(onResult, onEnd) {
   _onEnd = onEnd;
 }
 
-export function startListening() {
+export async function startListening() {
   if (_active) return;
+
+
+  // Explicitly request mic permission first 
+  try{
+    await navigator.mediaDevices.getUserMedia({audio: true});
+
+  } catch (err) {
+    _onEnd && _onEnd(null,"not-allowed");
+    return
+  }
+
   if (!('SpeechRecognition' in window || 'webkitSpeechRecognition' in window)) {
     _onEnd && _onEnd(null, 'Speech recognition not supported in this browser.');
     return;

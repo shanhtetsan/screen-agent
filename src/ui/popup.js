@@ -1,8 +1,8 @@
 // popup.js — main controller for the Screen Agent popup UI
 
-import { initEngine, generateOutline, answerQuestion, getEngineStatus } from './llm.js';
-import { speak, stop as ttsStop, pause as ttsPause, resume as ttsResume, isPaused, loadPrefs, setRate } from './tts.js';
-import { init as asrInit, startListening, stopListening, isActive as asrIsActive } from './asr.js';
+import { initEngine, generateOutline, answerQuestion, getEngineStatus } from '../agent/llm.js';
+import { speak, stop as ttsStop, pause as ttsPause, resume as ttsResume, isPaused, loadPrefs, setRate } from '../core/tts.js';
+import { init as asrInit, startListening, stopListening, isActive as asrIsActive } from '../core/asr.js';
 
 // ── DOM refs ──────────────────────────────────────────────────────────────────
 const $ = id => document.getElementById(id);

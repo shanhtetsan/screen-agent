@@ -5,8 +5,8 @@
 
 import { CreateMLCEngine } from '@mlc-ai/web-llm';
 
-// Smallest capable model for in-browser use (~1.5 GB VRAM)
-const MODEL_ID = 'Llama-3.2-1B-Instruct-q4f32_1-MLC';
+// Fallback model used when onboarding hasn't run yet (modelId key absent from storage)
+const FALLBACK_MODEL_ID = 'Llama-3.2-1B-Instruct-q4f32_1-MLC';
 
 let engine = null;
 let engineStatus = 'idle'; // idle | loading | ready | error | unavailable
@@ -33,12 +33,23 @@ export async function initEngine(progressCb) {
     return false;
   }
 
+  // Read the model chosen during onboarding.
+  //   modelId === null      → onboarding ran; no capable WebGPU hardware → skip LLM entirely
+  //   modelId === undefined → onboarding hasn't run yet → use 1B fallback
+  const { modelId } = await new Promise(r => chrome.storage.local.get('modelId', r));
+  if (modelId === null) {
+    engineStatus = 'unavailable';
+    progressCb && progressCb(100, 'No WebGPU model configured — using heuristic mode');
+    return false;
+  }
+  const resolvedModelId = modelId || FALLBACK_MODEL_ID;
+
  _loadingPromise = (async () => {
    try {
     engineStatus = 'loading';
     progressCb && progressCb(0, 'Initializing local model…');
 
-    engine = await CreateMLCEngine(MODEL_ID, {
+    engine = await CreateMLCEngine(resolvedModelId, {
       initProgressCallback: (report) => {
         const pct = Math.round((report.progress || 0) * 100);
         progressCb && progressCb(pct, report.text || 'Loading…');
@@ -173,7 +184,7 @@ function heuristicOutline(pageData) {
 }
 
 /**
- * Naïve keyword-overlap retrieval.
+ * Naïve keyword-overlap retrieval
  */
 function retrieveSegments(query, segments, topK) {
   if (!segments || segments.length === 0) return [];

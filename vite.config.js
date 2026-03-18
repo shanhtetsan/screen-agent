@@ -35,9 +35,10 @@ export default defineConfig({
     assetsInlineLimit: 0,
     rollupOptions: {
       input: {
-        popup:      resolve(__dirname, 'popup.html'),
-        background: resolve(__dirname, 'src/background.js'),
-        content:    resolve(__dirname, 'src/content.js'),
+        popup:       resolve(__dirname, 'pages/popup.html'),
+        'first-run': resolve(__dirname, 'pages/first-run.html'),
+        background:  resolve(__dirname, 'src/background/background.js'),
+        content:     resolve(__dirname, 'src/core/content.js'),
       },
       output: {
         entryFileNames: '[name].js',

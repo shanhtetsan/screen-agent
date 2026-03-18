@@ -8,6 +8,7 @@
     "scripting",
     "storage",
     "tts"
+
   ],
   "host_permissions": [
     "<all_urls>"
@@ -16,7 +17,7 @@
     "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'"
   },
   "action": {
-    "default_popup": "popup.html",
+    "default_popup": "pages/popup.html",
     "default_title": "Screen Agent",
     "default_icon": {
       "16": "icons/icon16.png",
@@ -41,5 +42,8 @@
     "32": "icons/icon32.png",
     "48": "icons/icon48.png",
     "128": "icons/icon128.png"
-  }
+  },
+  "web_accessible_resources": [
+    { "resources": ["pages/first-run.html"], "matches": ["<all_urls>"] }
+  ]
 }
