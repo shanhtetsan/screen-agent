@@ -35,7 +35,7 @@ export function speak(text, { interrupt = false } = {}) {
     return;
   }
  
-  if (interrupt) chrome.tts.stop();
+  chrome.tts.stop(); // always stop — never queue, stop button always works
 
   _currentText = text; // tracks what's actively playing
 
@@ -44,13 +44,31 @@ export function speak(text, { interrupt = false } = {}) {
   chrome.tts.speak(text, {
     rate: _rate,
     pitch: _pitch,
-    enqueue: !interrupt,
+    enqueue: false,
     onEvent(ev) {
       if (ev.type === 'end' || ev.type === 'error' || ev.type === 'cancelled') {
         _speaking = false;
       }
     },
   });
+}
+
+export function announce(message, priority = 'polite') {
+  chrome.tts.stop();
+  _speaking = false;
+  _paused = false;
+  _currentText = message;
+  chrome.tts.speak(message, {
+    rate: _rate || 1.0,
+    enqueue: false,
+    onEvent: (e) => {
+      if (e.type === 'end' || e.type === 'interrupted' || e.type === 'cancelled') {
+        _speaking = false;
+        _currentText = '';
+      }
+    }
+  });
+  _speaking = true;
 }
 
 export function stop() {

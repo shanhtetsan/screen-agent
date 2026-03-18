@@ -1,7 +1,7 @@
 // popup.js — main controller for the Screen Agent popup UI
 
 import { initEngine, generateOutline, answerQuestion, getEngineStatus } from '../agent/llm.js';
-import { speak, stop as ttsStop, pause as ttsPause, resume as ttsResume, isPaused, loadPrefs, setRate } from '../core/tts.js';
+import { speak, stop as ttsStop, pause as ttsPause, resume as ttsResume, isPaused, loadPrefs, setRate, announce } from '../core/tts.js';
 import { init as asrInit, startListening, stopListening, isActive as asrIsActive } from '../core/asr.js';
 
 // ── DOM refs ──────────────────────────────────────────────────────────────────
@@ -46,6 +46,12 @@ function setupTTSControls() {
   let _rateDebounce = null; // prevent TTS restart on every px of slider drag
 
 
+
+  const btnStop = document.getElementById('btn-tts-stop');
+  btnStop?.addEventListener('click', () => {
+    ttsStop();
+    announce('Stopped.', 'assertive');
+  });
 
   btnPause.addEventListener('click', () => {
     if (isPaused()) {
@@ -170,11 +176,13 @@ async function runAnalysis() {
   btnAnalyzeNav && (btnAnalyzeNav.disabled = true);
   btnAnalyze.textContent = 'Analyzing…';
 
+  announce('Analyzing page. Please wait.', 'assertive');
+
   try {
     pageData = await extractFromPage();
     if(!pageData){
       appendSystemMsg("Could not read this page. Try refreshing and reopening the extension.");
-      speak("Could not read this page. Try refreshing.",{interrupt: true});
+      announce('Could not analyze this page.', 'assertive');
       btnAnalyze.disabled = false;
       btnAnalyze.textContent = "Analyze page";
       btnAnalyzeNav && (btnAnalyzeNav.disabled = false);
@@ -182,10 +190,12 @@ async function runAnalysis() {
       return;
     }
     await renderOutline();
-    renderNavPanel();
+    renderNavPanel(true);
+speak(pageData.gist || "Page analyzed.");
   } catch (err) {
     console.error(err);
     appendSystemMsg('Failed to extract page content. Try refreshing the page.');
+    announce('Could not analyze this page.', 'assertive');
   }
 
   btnAnalyze.disabled = false;
@@ -206,6 +216,7 @@ async function renderOutline() {
     if (line.startsWith('GIST:')) gistLine = line.replace('GIST:', '').trim();
     else if (line.trim().startsWith('-')) outlineLines.push(line);
   }
+  pageData.gist = gistLine; // save one-sentence AI summary for TTS
 
   // Build DOM
   outlineContent.innerHTML = '';
@@ -216,7 +227,7 @@ async function renderOutline() {
     gistCard.className = 'bg-violet-50 border border-violet-100 border-l-4 border-l-violet-500 rounded-lg px-3 py-2.5 text-sm text-slate-700 leading-relaxed';
     gistCard.innerHTML = `<div class="text-xs font-semibold text-violet-500 uppercase tracking-widest mb-1.5" style="font-family:'IBM Plex Mono',monospace">Page Summary</div>${escHtml(gistLine)}`;
     outlineContent.appendChild(gistCard);
-    speak('Page summary: ' + gistLine);
+
   }
 
   // Outline tree
@@ -307,9 +318,9 @@ function setupChatPanel() {
       btnVoice.setAttribute('aria-label', 'Start voice input');
       // if (error && error !== 'no-speech') appendSystemMsg('Voice input error: ' + error);
       if(error === "not allowed"){
-        // user denied microphone - give actionable instruction 
+        // user denied microphone - give actionable instruction
         appendSystemMsg("Microphone access denied. Allow it in Chrome settings and try again.");
-        speak("Microphone access denied. Please allow microphone in Chrome settings.",{interrupt : true});
+        announce('Microphone unavailable.', 'assertive');
       } else if (error && error !== "no-speech"){
         appendSystemMsg("Voice input error: " + error);
       }
@@ -328,6 +339,7 @@ function setupChatPanel() {
       voiceStatus.classList.remove('hidden');
       voiceTranscript.textContent = '';
       startListening();
+      announce('Microphone ready.', 'assertive');
     }
   });
 }
@@ -354,6 +366,7 @@ async function sendQuestion() {
 
   const typing = appendTyping();
   chatHistory.push({ role: 'user', content: question });
+  announce('Answering your question.', 'polite');
 
   try {
     const { answer, sourceText, sourceXPath } = await answerQuestion(question, pageData,chatHistory);
@@ -364,6 +377,7 @@ async function sendQuestion() {
   } catch (err) {
     typing.remove();
     appendMsg('assistant', 'Sorry, something went wrong answering that question.');
+    announce('Could not find an answer on this page.', 'assertive');
   }
 }
 
@@ -421,17 +435,136 @@ function setupNavPanel() {
   });
 }
 
-function renderNavPanel() {
+function renderNavPanel(silent = false) {
   if (!pageData) return;
   navContent.innerHTML = '';
 
-  // Landmarks section
-  if (pageData.landmarks.length > 0) {
-    const label = document.createElement('div');
-    label.className = 'text-xs font-semibold text-slate-400 uppercase tracking-widest mt-3 mb-1.5 first:mt-0';
-    label.textContent = 'Landmarks';
-    navContent.appendChild(label);
+  // TTS summary
+  const actionCount = (pageData.keyActionLinks || []).length;
+  const formCount = (pageData.forms || []).length;
+  const contactCount = pageData.contactInfo ? pageData.contactInfo.emails.length + pageData.contactInfo.phones.length : 0;
+  const linkCount = (pageData.mainContentLinks || pageData.links || []).length;
+ if(!silent){
+   announce(
+    `Navigate panel. ${actionCount} key action${actionCount !== 1 ? 's' : ''}, ${formCount} form${formCount !== 1 ? 's' : ''}, ${contactCount} contact detail${contactCount !== 1 ? 's' : ''}, ${linkCount} page link${linkCount !== 1 ? 's' : ''}.`,
+    'assertive'
+  )
+ };
 
+  function makeSection(title) {
+    const el = document.createElement('div');
+    el.className = 'text-xs font-semibold text-slate-400 uppercase tracking-widest mt-3 mb-1.5 first:mt-0';
+    el.textContent = title;
+    el.setAttribute('role', 'heading');
+    el.setAttribute('aria-level', '3');
+    return el;
+  }
+
+  function emptyNote(msg) {
+    const el = document.createElement('p');
+    el.className = 'text-xs text-slate-400 italic';
+    el.textContent = msg;
+    return el;
+  }
+
+  // ── Section 1: Key Actions ────────────────────────────────────────────────
+  navContent.appendChild(makeSection('Key Actions'));
+  const keyLinks = pageData.keyActionLinks || [];
+  if (keyLinks.length > 0) {
+    const chips = document.createElement('div');
+    chips.className = 'flex flex-wrap gap-1.5';
+    keyLinks.forEach(link => {
+      const chip = document.createElement('button');
+      chip.className = 'text-xs px-3 py-1.5 rounded-full border border-slate-200 text-slate-500 bg-white hover:bg-violet-600 hover:text-white hover:border-violet-600 transition-colors cursor-pointer';
+      chip.textContent = link.text.slice(0, 40);
+      chip.setAttribute('aria-label', `Key action: ${link.text}`);
+      chip.addEventListener('click', () => { jumpToXPath(link.xpath); speak('Jumping to ' + link.text); });
+      chips.appendChild(chip);
+    });
+    navContent.appendChild(chips);
+  } else {
+    navContent.appendChild(emptyNote('No key action links found on this page.'));
+  }
+
+  // ── Section 2: Forms ─────────────────────────────────────────────────────
+  navContent.appendChild(makeSection('Forms'));
+  const forms = pageData.forms || [];
+  if (forms.length > 0) {
+    forms.forEach(form => {
+      const wrap = document.createElement('div');
+      wrap.className = 'mb-2 pl-1';
+
+      const purposeEl = document.createElement('p');
+      purposeEl.className = 'text-xs font-semibold text-slate-600 mb-0.5';
+      purposeEl.textContent = form.purpose;
+      wrap.appendChild(purposeEl);
+
+      if (form.fields.length > 0) {
+        const ul = document.createElement('ul');
+        ul.className = 'list-disc list-inside text-xs text-slate-500 space-y-0.5';
+        form.fields.forEach(f => {
+          const li = document.createElement('li');
+          li.textContent = `${f.label || 'Unlabeled'} (${f.type})`;
+          ul.appendChild(li);
+        });
+        wrap.appendChild(ul);
+      }
+
+      if (form.submitText) {
+        const sub = document.createElement('p');
+        sub.className = 'text-xs text-violet-600 mt-0.5';
+        sub.textContent = `Submit: ${form.submitText}`;
+        wrap.appendChild(sub);
+      }
+
+      navContent.appendChild(wrap);
+    });
+  } else {
+    navContent.appendChild(emptyNote('No forms found on this page.'));
+  }
+
+  // ── Section 3: Contact ───────────────────────────────────────────────────
+  navContent.appendChild(makeSection('Contact'));
+  const ci = pageData.contactInfo || { emails: [], phones: [] };
+  if (ci.emails.length > 0 || ci.phones.length > 0) {
+    const list = document.createElement('div');
+    list.className = 'flex flex-col gap-0.5';
+    [...ci.emails, ...ci.phones].forEach(val => {
+      const item = document.createElement('div');
+      item.className = 'text-xs text-slate-600 px-1 py-0.5';
+      item.textContent = val;
+      list.appendChild(item);
+    });
+    navContent.appendChild(list);
+  } else {
+    navContent.appendChild(emptyNote('No contact information found on this page.'));
+  }
+
+  // ── Section 4: Page Links ────────────────────────────────────────────────
+  const contentLinks = pageData.mainContentLinks || pageData.links || [];
+  navContent.appendChild(makeSection(`Page Links (${contentLinks.length})`));
+  if (contentLinks.length > 0) {
+    const list = document.createElement('div');
+    list.className = 'flex flex-col gap-1';
+    contentLinks.slice(0, 20).forEach(link => {
+      const item = document.createElement('div');
+      item.className = 'flex items-center gap-2 px-2 py-1.5 rounded-lg cursor-pointer hover:bg-slate-50 border border-transparent hover:border-slate-200 transition-all group';
+      item.setAttribute('role', 'link');
+      item.setAttribute('tabindex', '0');
+      item.setAttribute('aria-label', `Navigate to link: ${link.text}`);
+      item.innerHTML = `<span class="w-1.5 h-1.5 bg-violet-400 rounded-full flex-shrink-0" aria-hidden="true"></span><span class="text-sm text-slate-700 flex-1 truncate">${escHtml(link.text)}</span><span class="text-xs text-slate-300 truncate max-w-[120px]" aria-hidden="true">${escHtml((() => { try { return new URL(link.href).hostname; } catch { return link.href.slice(0, 30); } })())}</span>`;
+      item.addEventListener('click', () => { jumpToXPath(link.xpath); speak('Jumping to link: ' + link.text); });
+      item.addEventListener('keydown', e => { if (e.key === 'Enter') item.click(); });
+      list.appendChild(item);
+    });
+    navContent.appendChild(list);
+  } else {
+    navContent.appendChild(emptyNote('No content links found on this page.'));
+  }
+
+  // ── Section 5: Landmarks & Headings ──────────────────────────────────────
+  navContent.appendChild(makeSection('Landmarks'));
+  if (pageData.landmarks.length > 0) {
     const chips = document.createElement('div');
     chips.className = 'flex flex-wrap gap-1.5';
     pageData.landmarks.forEach(lm => {
@@ -443,15 +576,12 @@ function renderNavPanel() {
       chips.appendChild(chip);
     });
     navContent.appendChild(chips);
+  } else {
+    navContent.appendChild(emptyNote('No landmarks found on this page.'));
   }
 
-  // Headings section
   if (pageData.headings.length > 0) {
-    const label = document.createElement('div');
-    label.className = 'text-xs font-semibold text-slate-400 uppercase tracking-widest mt-3 mb-1.5 first:mt-0';
-    label.textContent = 'Headings';
-    navContent.appendChild(label);
-
+    navContent.appendChild(makeSection('Headings'));
     const chips = document.createElement('div');
     chips.className = 'flex flex-wrap gap-1.5';
     pageData.headings.slice(0, 12).forEach(h => {
@@ -463,33 +593,6 @@ function renderNavPanel() {
       chips.appendChild(chip);
     });
     navContent.appendChild(chips);
-  }
-
-  // Links section
-  if (pageData.links.length > 0) {
-    const label = document.createElement('div');
-    label.className = 'text-xs font-semibold text-slate-400 uppercase tracking-widest mt-3 mb-1.5 first:mt-0';
-    label.textContent = `Links (${pageData.links.length})`;
-    navContent.appendChild(label);
-
-    const list = document.createElement('div');
-    list.className = 'flex flex-col gap-1';
-    pageData.links.slice(0, 20).forEach(link => {
-      const item = document.createElement('div');
-      item.className = 'flex items-center gap-2 px-2 py-1.5 rounded-lg cursor-pointer hover:bg-slate-50 border border-transparent hover:border-slate-200 transition-all group';
-      item.setAttribute('role', 'link');
-      item.setAttribute('tabindex', '0');
-      item.setAttribute('aria-label', `Navigate to link: ${link.text}`);
-      item.innerHTML = `<span class="w-1.5 h-1.5 bg-violet-400 rounded-full flex-shrink-0" aria-hidden="true"></span><span class="text-sm text-slate-700 flex-1 truncate">${escHtml(link.text)}</span><span class="text-xs text-slate-300 truncate max-w-[120px]" aria-hidden="true"> ${escHtml((() => { try { return new URL(link.href).hostname; } catch { return link.href.slice(0, 30); } })())}
-</span>`;
-      item.addEventListener('click', () => {
-        jumpToXPath(link.xpath);
-        speak('Jumping to link: ' + link.text);
-      });
-      item.addEventListener('keydown', e => { if (e.key === 'Enter') item.click(); });
-      list.appendChild(item);
-    });
-    navContent.appendChild(list);
   }
 
   navEmpty.style.display = 'none';
@@ -547,12 +650,13 @@ function jumpToXPath(xpath) {
     (resp) => {
       if (chrome.runtime.lastError) {
         console.error('[ScreenAgent] jumpToXPath relay error:', chrome.runtime.lastError.message, '\nxpath:', xpath);
-        speak("Could not reach the page. Try refreshing.", { interrupt: true });
+        announce('Could not navigate to that section.', 'assertive');
         return;
       }
       console.log('[ScreenAgent] SCROLL_TO_XPATH resp:', resp, '\nxpath:', xpath);
+      if (resp?.ok) announce('Navigating to section.', 'polite');
       if (!resp?.ok) {
-        speak("Could not find that section on the page.", { interrupt: true });
+        announce('Could not navigate to that section.', 'assertive');
       }
     }
   )

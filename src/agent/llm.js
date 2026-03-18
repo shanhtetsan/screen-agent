@@ -4,6 +4,7 @@
 // WebLLM is bundled locally via `npm run build` — no CDN imports at runtime.
 
 import { CreateMLCEngine } from '@mlc-ai/web-llm';
+import { announce } from '../core/tts.js';
 
 // Fallback model used when onboarding hasn't run yet (modelId key absent from storage)
 const FALLBACK_MODEL_ID = 'Llama-3.2-1B-Instruct-q4f32_1-MLC';
@@ -30,6 +31,7 @@ export async function initEngine(progressCb) {
   if (!navigator.gpu) {
     engineStatus = 'unavailable';
     progressCb && progressCb(100, 'WebGPU not available — using heuristic mode');
+    announce('AI model unavailable. Using built-in mode.', 'assertive');
     return false;
   }
 
@@ -40,6 +42,7 @@ export async function initEngine(progressCb) {
   if (modelId === null) {
     engineStatus = 'unavailable';
     progressCb && progressCb(100, 'No WebGPU model configured — using heuristic mode');
+    announce('AI model unavailable. Using built-in mode.', 'assertive');
     return false;
   }
   const resolvedModelId = modelId || FALLBACK_MODEL_ID;
@@ -48,21 +51,35 @@ export async function initEngine(progressCb) {
    try {
     engineStatus = 'loading';
     progressCb && progressCb(0, 'Initializing local model…');
+    announce('Downloading AI model, around 1.5 gigabytes. Please wait.', 'assertive');
 
+    const _announced = new Set();
     engine = await CreateMLCEngine(resolvedModelId, {
       initProgressCallback: (report) => {
         const pct = Math.round((report.progress || 0) * 100);
         progressCb && progressCb(pct, report.text || 'Loading…');
+        for (const [threshold, msg] of [
+          [25, 'Download 25 percent complete.'],
+          [50, 'Download halfway done.'],
+          [75, 'Almost there, 75 percent complete.'],
+        ]) {
+          if (pct >= threshold && !_announced.has(threshold)) {
+            _announced.add(threshold);
+            announce(msg, 'polite');
+          }
+        }
       },
     });
 
     engineStatus = 'ready';
     progressCb && progressCb(100, 'Model ready');
+    announce('AI model ready.', 'assertive');
     return true;
   } catch (err) {
     console.error('[ScreenAgent/LLM]', err);
     engineStatus = 'error';
     progressCb && progressCb(100, 'Model failed to load — using heuristic mode');
+    announce('AI model unavailable. Using built-in mode.', 'assertive');
     return false;
   }
 })();
@@ -105,9 +122,29 @@ export async function answerQuestion(question, pageData, history=[]) {
   const context = retrieveSegments(question, pageData.segments, 6);
   const contextStr = context.map((s, i) => `[${i+1}] (${s.tag}): ${s.text}`).join('\n\n');
 
+  // Build forms context
+  let formsContext = '';
+  if (pageData.forms && pageData.forms.length > 0) {
+    formsContext = '\n\nFORMS ON THIS PAGE:\n' + pageData.forms.map(f => {
+      const fields = f.fields.map(field => `  - ${field.label || 'Unlabeled'} (${field.type})`).join('\n');
+      const submit = f.submitText ? `  Submit button: ${f.submitText}` : '';
+      return `Form: ${f.purpose}\n${fields}\n${submit}`;
+    }).join('\n\n');
+  } else {
+    formsContext = '\n\nFORMS ON THIS PAGE: None detected.';
+  }
+
+  // Build contact context
+  let contactContext = '';
+  if (pageData.contactInfo) {
+    const emails = pageData.contactInfo.emails.join(', ') || 'none';
+    const phones = pageData.contactInfo.phones.join(', ') || 'none';
+    contactContext = `\n\nCONTACT INFORMATION ON THIS PAGE:\nEmails: ${emails}\nPhones: ${phones}`;
+  }
+
   if (engineStatus === 'ready' && engine) {
     try {
-      const prompt = `Page title: ${pageData.title}\n\nRelevant page sections:\n${contextStr}\n\nQuestion: ${question}`;
+      const prompt = `Page title: ${pageData.title}${formsContext}${contactContext}\n\nRelevant page sections:\n${contextStr}\n\nQuestion: ${question}`;
       const reply = await engine.chat.completions.create({
         messages: [
           { role: 'system', content: SYSTEM_QA },

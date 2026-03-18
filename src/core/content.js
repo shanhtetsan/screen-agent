@@ -45,28 +45,13 @@
       });
     });
 
-    // --- Links (top N meaningful ones) ---
-    const linkEls = doc.querySelectorAll('a[href]');
-    const links = Array.from(linkEls)
-      .map(el => ({
-        text: (el.getAttribute('aria-label') || el.innerText || '').trim(),
-        href: el.href,
-        xpath: getXPath(el),
-      }))
-      // .filter(l => l.text.length > 1 && !l.href.startsWith('javascript') && !l.href.startsWith('#'))
-      .filter(l => {
-        if(l.text.length <= 1) return false;
-        try{
-          const u = new URL(l.href);
-          // only allow standard web URLs - blocks js:, data:, blob:, etc.
-          return u.protocol === "http:" || u.protocol === "https:";
 
-        } catch {
-          return false;
-        }
-      }
-    )
-      .slice(0, 40);
+    // --- Links & structured extras ---
+    const mainContentLinks = extractMainContentLinks();
+    const forms = extractForms();
+    const contactInfo = extractContactInfo();
+    const keyActionLinks = extractKeyActionLinks();
+    const links = mainContentLinks; // kept for backwards compat
 
     // --- Text segments for LLM context ---
     // Pull text from meaningful containers, skip boilerplate
@@ -86,6 +71,7 @@
     const meaningfulTags = new Set(['P','LI','TD','TH','BLOCKQUOTE','FIGCAPTION','DT','DD','ARTICLE','SECTION']);
     while (walker.nextNode()) {
       const el = walker.currentNode;
+
       if (meaningfulTags.has(el.tagName)) {
         const text = el.innerText?.trim();
         if (text && text.length > 40) {
@@ -109,8 +95,128 @@ return {
   headings,
   landmarks,
   links,
+  forms,
+  contactInfo,
+  keyActionLinks,
+  mainContentLinks,
   segments: deduped,
 };
+  }
+
+  function extractMainContentLinks() {
+    const GENERIC = new Set(['here','click','link','more','read more','log in','login']);
+    const EXCLUDED = 'nav, header, footer, [role="navigation"], [role="banner"], [role="contentinfo"]';
+    const contentRoot = document.querySelector('main, article, [role="main"]');
+    let linkEls;
+    if (contentRoot) {
+      linkEls = Array.from(contentRoot.querySelectorAll('a[href]'));
+    } else {
+      const chromeEls = new Set(Array.from(document.querySelectorAll(EXCLUDED)));
+      linkEls = Array.from(document.querySelectorAll('a[href]')).filter(el =>
+        !Array.from(chromeEls).some(c => c.contains(el))
+      );
+    }
+    const seenHrefs = new Set();
+    return linkEls
+      .map(el => ({
+        text: (el.getAttribute('aria-label') || el.innerText || '').trim(),
+        href: el.href,
+        xpath: getXPath(el),
+      }))
+      .filter(l => {
+        if (l.text.length <= 1) return false;
+        if (GENERIC.has(l.text.toLowerCase())) return false;
+        try { const u = new URL(l.href); if (u.protocol !== 'http:' && u.protocol !== 'https:') return false; }
+        catch { if (!l.href.startsWith('/')) return false; }
+        if (seenHrefs.has(l.href)) return false;
+        seenHrefs.add(l.href);
+        return true;
+      })
+      .slice(0, 40);
+  }
+
+  function extractForms() {
+    const JUNK_NAMES = new Set(['sl','tl','gtrans','vote','query','hl','ie','oe','prev','f','source','client']);
+    return Array.from(document.querySelectorAll('form')).filter(form => {
+      // Skip search-role forms
+      if (form.getAttribute('role') === 'search' || form.closest('[role="search"]')) return false;
+      // Skip forms inside header or nav
+      if (form.closest('header, nav')) return false;
+      // Collect visible inputs
+      const visibleInputs = Array.from(form.querySelectorAll('input:not([type="hidden"]), select, textarea'));
+      // Skip forms with no visible inputs
+      if (visibleInputs.length === 0) return false;
+      // Skip forms where all visible inputs are junk (name/id matches junk list)
+      const junkCount = visibleInputs.filter(i => JUNK_NAMES.has(i.name) || JUNK_NAMES.has(i.id)).length;
+      if (junkCount > visibleInputs.length / 2) return false;
+      return true;
+    }).map(form => {
+      let purpose = form.getAttribute('aria-label')
+        || (form.getAttribute('aria-labelledby') && document.getElementById(form.getAttribute('aria-labelledby'))?.innerText?.trim())
+        || null;
+      if (!purpose) {
+        const formRect = form.getBoundingClientRect();
+        const headings = Array.from(document.querySelectorAll('h1,h2,h3,h4,h5,h6'));
+        for (const h of [...headings].reverse()) {
+          const r = h.getBoundingClientRect();
+          if (r.bottom <= formRect.top && formRect.top - r.bottom <= 200) {
+            purpose = h.innerText.trim();
+            break;
+          }
+        }
+      }
+      if (!purpose) purpose = form.id || 'Form';
+
+      const fields = Array.from(form.querySelectorAll('input:not([type="hidden"]), select, textarea')).map(input => {
+        const id = input.id;
+        let label = null;
+        if (id) label = document.querySelector(`label[for="${id}"]`)?.innerText?.trim();
+        if (!label) label = input.getAttribute('aria-label')?.trim();
+        if (!label) {
+          const labelledBy = input.getAttribute('aria-labelledby');
+          if (labelledBy) label = document.getElementById(labelledBy)?.innerText?.trim();
+        }
+        if (!label) label = input.getAttribute('placeholder')?.trim() || input.name || '';
+        return { label, type: input.type || input.tagName.toLowerCase() };
+      });
+
+      const submitEl = form.querySelector('button[type="submit"], input[type="submit"]');
+      const submitText = submitEl ? (submitEl.innerText || submitEl.value || 'Submit').trim() : null;
+      return { purpose, fields, submitText };
+    });
+  }
+
+  function extractContactInfo() {
+    const text = document.body.innerText || '';
+    const emailRe = /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g;
+    const phoneRe = /(\+?1?\s?)?(\(?\d{3}\)?[\s.-]?\d{3}[\s.-]?\d{4})/g;
+    const emails = [...new Set(text.match(emailRe) || [])];
+    const phones = [...new Set((text.match(phoneRe) || []).map(p => p.trim()).filter(p => p.length >= 10))];
+    return { emails, phones };
+  }
+
+  function extractKeyActionLinks() {
+    const ACTION_WORDS = ['apply','download','submit','register','sign up','login','log in','book','schedule','buy','enroll','contact','get started','learn more','request','donate','subscribe','join','start'];
+    const EXCLUDED = 'nav, header, footer, [role="navigation"], [role="banner"], [role="contentinfo"]';
+    const seenHrefs = new Set();
+    return Array.from(document.querySelectorAll('a[href]'))
+      .filter(el => !el.closest(EXCLUDED))
+      .map(el => ({
+        text: (el.getAttribute('aria-label') || el.innerText || '').trim(),
+        href: el.href,
+        xpath: getXPath(el),
+      }))
+      .filter(l => {
+        if (!l.text) return false;
+        const lower = l.text.toLowerCase();
+        if (!ACTION_WORDS.some(w => lower.includes(w))) return false;
+        try { const u = new URL(l.href); if (u.protocol !== 'http:' && u.protocol !== 'https:') return false; }
+        catch { if (!l.href.startsWith('/')) return false; }
+        if (seenHrefs.has(l.href)) return false;
+        seenHrefs.add(l.href);
+        return true;
+      })
+      .slice(0, 20);
   }
 
   /** Scroll to the element identified by xpath */
