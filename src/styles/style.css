@@ -1,5 +1,17 @@
 @import "tailwindcss";
 
+/* ── Dark theme tokens ────────────────────────────────────────────────────── */
+:root {
+  --bg-primary:   #191919;
+  --bg-surface:   #222222;
+  --bg-input:     #2a2a2a;
+  --border:       #333333;
+  --text-primary: #f1f5f9;
+  --text-muted:   #94a3b8;
+  --accent:       #7c3aed;
+  --accent-hover: #6d28d9;
+}
+
 /* Panel visibility — controlled by popup.js adding/removing .active */
 .panel { display: none; }
 .panel.active { display: flex; }
@@ -9,25 +21,26 @@
 .tab.active { color: #7c3aed; border-bottom-color: #7c3aed; }
 
 /* Focus state for accessibility */
-
-[role="button"]:focus-visible ,
+[role="button"]:focus-visible,
 button:focus-visible,
 [tabindex="0"]:focus-visible {
   outline: 3px solid #7c3aed;
   outline-offset: 2px;
 }
 
-/* model-badge ready state */
+/* model-badge ready state — !important needed to override Tailwind's !-prefixed classes
+   applied by popup.js / sidepanel.js (e.g. !text-emerald-600 generates color: ... !important) */
 .model-badge.ready {
-  color: #059669;
-  border-color: #a7f3d0;
-  background-color: #ecfdf5;
+  color: #34d399 !important;            /* emerald-400 — readable on dark */
+  border-color: #065f46 !important;     /* emerald-800 */
+  background-color: #022c22 !important; /* emerald-950 */
 }
 
-/* Thin scrollbar */
-::-webkit-scrollbar { width: 4px; }
-::-webkit-scrollbar-track { background: transparent; }
-::-webkit-scrollbar-thumb { background: #e2e8f0; border-radius: 4px; }
+/* Dark scrollbar */
+::-webkit-scrollbar { width: 6px; }
+::-webkit-scrollbar-track { background: #191919; }
+::-webkit-scrollbar-thumb { background: #333333; border-radius: 3px; }
+::-webkit-scrollbar-thumb:hover { background: #7c3aed; }
 
 /* Typing animation dots */
 @keyframes bounce {
@@ -37,7 +50,7 @@ button:focus-visible,
 .typing-dot {
   width: 5px; height: 5px;
   border-radius: 50%;
-  background: #cbd5e1;
+  background: #555555;
   animation: bounce 1.2s infinite;
 }
 .typing-dot:nth-child(2) { animation-delay: 0.2s; }

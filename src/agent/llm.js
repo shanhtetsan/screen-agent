@@ -178,6 +178,35 @@ export async function answerQuestion(question, pageData, history=[]) {
   };
 }
 
+/**
+ * Generate a 2-3 sentence summary of a linked page for a blind user.
+ * pageData: { title, gistText, … }
+ */
+export async function generateLinkPreview(pageData) {
+  const prompt = `You are summarizing a webpage for a blind user who wants to decide if they should visit it.
+
+Page title: ${pageData.title}
+Page content: ${(pageData.gistText || '').slice(0, 1500)}
+
+Write a 2-3 sentence summary that tells the user what this page is about and whether it is likely relevant to their needs. Be direct and concise. Do not start with "This page".`;
+
+  if (engineStatus === 'ready' && engine) {
+    try {
+      const result = await engine.chat.completions.create({
+        messages: [{ role: 'user', content: prompt }],
+        temperature: 0.3,
+        max_tokens: 150,
+      });
+      return result.choices[0].message.content.trim();
+    } catch (err) {
+      console.warn('[ScreenAgent/LLM] link preview failed, using heuristic', err);
+    }
+  }
+
+  // Heuristic fallback
+  return (pageData.gistText || '').slice(0, 200) + '…' || 'Could not generate summary.';
+}
+
 // ── Prompts ──────────────────────────────────────────────────────────────────
 
 const SYSTEM_OUTLINE = `You are Screen Agent, an accessibility assistant for blind and low-vision users.

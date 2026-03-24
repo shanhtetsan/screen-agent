@@ -9,28 +9,15 @@
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;600&family=Inter:wght@400;500;600&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="/src/styles/style.css">
   <style>
-    /* ── Design tokens — light mode ──────────────────────────────────── */
+    /* ── Design tokens — always dark ─────────────────────────────────── */
     :root {
-      --bg:           #fff;
-      --fg:           #1e293b;
+      --bg:           #191919;
+      --fg:           #f1f5f9;
       --accent:       #7c3aed;
-      --accent-light: #ede9fe;
-      --border:       #e2e8f0;
-      --muted:        #64748b;
-      --card-bg:      #f8fafc;
-    }
-
-    /* ── Dark mode overrides ─────────────────────────────────────────── */
-    @media (prefers-color-scheme: dark) {
-      :root {
-        --bg:           #0f172a;
-        --fg:           #f1f5f9;
-        --accent:       #a78bfa;
-        --accent-light: #1e1b4b;
-        --border:       #334155;
-        --muted:        #94a3b8;
-        --card-bg:      #1e293b;
-      }
+      --accent-light: #2e1065;
+      --border:       #333333;
+      --muted:        #94a3b8;
+      --card-bg:      #222222;
     }
 
     /* ── Base ────────────────────────────────────────────────────────── */

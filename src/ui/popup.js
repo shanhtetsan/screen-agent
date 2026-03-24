@@ -1,6 +1,6 @@
 // popup.js — main controller for the Screen Agent popup UI
 
-import { initEngine, generateOutline, answerQuestion, getEngineStatus } from '../agent/llm.js';
+import { initEngine, generateOutline, answerQuestion, getEngineStatus, generateLinkPreview } from '../agent/llm.js';
 import { speak, stop as ttsStop, pause as ttsPause, resume as ttsResume, isPaused, loadPrefs, setRate, announce } from '../core/tts.js';
 import { init as asrInit, startListening, stopListening, isActive as asrIsActive } from '../core/asr.js';
 
@@ -33,6 +33,8 @@ const navContent      = $('nav-content');
 // ── State ─────────────────────────────────────────────────────────────────────
 let pageData = null;   // extracted page structure
 let chatHistory = [];  // { role, content }
+let _previewPending = null;    // { url, linkText } when waiting for user choice
+let _previewKeyListener = null; // cleanup fn for keyboard handler
 
 
 
@@ -224,7 +226,7 @@ async function renderOutline() {
   // Gist card
   if (gistLine) {
     const gistCard = document.createElement('div');
-    gistCard.className = 'bg-violet-50 border border-violet-100 border-l-4 border-l-violet-500 rounded-lg px-3 py-2.5 text-sm text-slate-700 leading-relaxed';
+    gistCard.className = 'bg-violet-950 border border-violet-900 border-l-4 border-l-violet-500 rounded-lg px-3 py-2.5 text-sm text-slate-200 leading-relaxed';
     gistCard.innerHTML = `<div class="text-xs font-semibold text-violet-500 uppercase tracking-widest mb-1.5" style="font-family:'IBM Plex Mono',monospace">Page Summary</div>${escHtml(gistLine)}`;
     outlineContent.appendChild(gistCard);
 
@@ -248,12 +250,12 @@ async function renderOutline() {
       );
 
       const item = document.createElement('div');
-      item.className = 'flex items-center gap-2 px-3 py-2 rounded-lg cursor-pointer hover:bg-slate-50 border border-transparent hover:border-slate-200 transition-all group';
+      item.className = 'flex items-center gap-2 px-3 py-2 rounded-lg cursor-pointer hover:bg-[#2a2a2a] border border-transparent hover:border-[#333333] transition-all group';
       item.dataset.level = level;
       item.setAttribute('tabindex', '0');
       item.setAttribute('role', 'button');
       item.setAttribute('aria-label', `Jump to section: ${text}`);
-      item.innerHTML = `<span class="w-2 h-2 bg-violet-500 rounded-full flex-shrink-0" aria-hidden="true"></span><span class="text-sm text-slate-700 flex-1 truncate">${escHtml(text)}</span>${matchHeading ? '<span class="text-xs text-slate-300 opacity-0 group-hover:opacity-100" aria-hidden="true">↵</span>' : ''}`;
+      item.innerHTML = `<span class="w-2 h-2 bg-violet-500 rounded-full flex-shrink-0" aria-hidden="true"></span><span class="text-sm text-slate-200 flex-1 truncate">${escHtml(text)}</span>${matchHeading ? '<span class="text-xs text-slate-600 opacity-0 group-hover:opacity-100" aria-hidden="true">↵</span>' : ''}`;
 
       if (matchHeading) {
         item.addEventListener('click', () => jumpToXPath(matchHeading.xpath));
@@ -272,12 +274,12 @@ async function renderOutline() {
     tree.className = 'flex flex-col gap-1';
     pageData.headings.slice(0, 10).forEach(h => {
       const item = document.createElement('div');
-      item.className = 'flex items-center gap-2 px-3 py-2 rounded-lg cursor-pointer hover:bg-slate-50 border border-transparent hover:border-slate-200 transition-all group';
+      item.className = 'flex items-center gap-2 px-3 py-2 rounded-lg cursor-pointer hover:bg-[#2a2a2a] border border-transparent hover:border-[#333333] transition-all group';
       item.dataset.level = Math.min(h.level, 3);
       item.setAttribute('tabindex', '0');
       item.setAttribute('role', 'button');
       item.setAttribute('aria-label', `Jump to: ${h.text}`);
-      item.innerHTML = `<span class="w-2 h-2 bg-violet-500 rounded-full flex-shrink-0" aria-hidden="true"></span><span class="text-sm text-slate-700 flex-1 truncate">${escHtml(h.text)}</span><span class="text-xs text-slate-300 opacity-0 group-hover:opacity-100" aria-hidden="true">↵</span>`;
+      item.innerHTML = `<span class="w-2 h-2 bg-violet-500 rounded-full flex-shrink-0" aria-hidden="true"></span><span class="text-sm text-slate-200 flex-1 truncate">${escHtml(h.text)}</span><span class="text-xs text-slate-600 opacity-0 group-hover:opacity-100" aria-hidden="true">↵</span>`;
       item.addEventListener('click', () => jumpToXPath(h.xpath));
       item.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') jumpToXPath(h.xpath); });
       tree.appendChild(item);
@@ -390,7 +392,7 @@ function appendMsg(role, text, sourceText, sourceXPath) {
   const bubble = document.createElement('div');
   bubble.className = role === 'user'
     ? 'max-w-[85%] px-3 py-2 rounded-2xl rounded-br-sm bg-violet-600 text-white text-sm leading-relaxed'
-    : 'max-w-[85%] px-3 py-2 rounded-2xl rounded-bl-sm bg-slate-100 text-slate-800 text-sm leading-relaxed';
+    : 'max-w-[85%] px-3 py-2 rounded-2xl rounded-bl-sm bg-[#2a2a2a] text-[#f1f5f9] text-sm leading-relaxed';
   bubble.textContent = text;
 
   if (sourceText && sourceXPath) {
@@ -413,7 +415,7 @@ function appendMsg(role, text, sourceText, sourceXPath) {
 function appendTyping() {
   const msg = document.createElement('div');
   msg.className = 'flex justify-start';
-  msg.innerHTML = `<div class="flex gap-1 px-3 py-2.5 bg-slate-100 rounded-2xl rounded-bl-sm" aria-label="Thinking"><div class="typing-dot"></div><div class="typing-dot"></div><div class="typing-dot"></div></div>`;
+  msg.innerHTML = `<div class="flex gap-1 px-3 py-2.5 bg-[#2a2a2a] rounded-2xl rounded-bl-sm" aria-label="Thinking"><div class="typing-dot"></div><div class="typing-dot"></div><div class="typing-dot"></div></div>`;
   chatLog.appendChild(msg);
   chatLog.scrollTop = chatLog.scrollHeight;
   return msg;
@@ -421,7 +423,7 @@ function appendTyping() {
 
 function appendSystemMsg(text) {
   const el = document.createElement('div');
-  el.className = 'text-center text-xs text-slate-300 py-1';
+  el.className = 'text-center text-xs text-slate-600 py-1';
   el.textContent = text;
   chatLog.appendChild(el);
 }
@@ -475,7 +477,7 @@ function renderNavPanel(silent = false) {
     chips.className = 'flex flex-wrap gap-1.5';
     keyLinks.forEach(link => {
       const chip = document.createElement('button');
-      chip.className = 'text-xs px-3 py-1.5 rounded-full border border-slate-200 text-slate-500 bg-white hover:bg-violet-600 hover:text-white hover:border-violet-600 transition-colors cursor-pointer';
+      chip.className = 'text-xs px-3 py-1.5 rounded-full border border-[#333333] text-slate-400 bg-[#2a2a2a] hover:bg-violet-600 hover:text-white hover:border-violet-600 transition-colors cursor-pointer';
       chip.textContent = link.text.slice(0, 40);
       chip.setAttribute('aria-label', `Key action: ${link.text}`);
       chip.addEventListener('click', () => { jumpToXPath(link.xpath); speak('Jumping to ' + link.text); });
@@ -495,13 +497,13 @@ function renderNavPanel(silent = false) {
       wrap.className = 'mb-2 pl-1';
 
       const purposeEl = document.createElement('p');
-      purposeEl.className = 'text-xs font-semibold text-slate-600 mb-0.5';
+      purposeEl.className = 'text-xs font-semibold text-slate-300 mb-0.5';
       purposeEl.textContent = form.purpose;
       wrap.appendChild(purposeEl);
 
       if (form.fields.length > 0) {
         const ul = document.createElement('ul');
-        ul.className = 'list-disc list-inside text-xs text-slate-500 space-y-0.5';
+        ul.className = 'list-disc list-inside text-xs text-slate-400 space-y-0.5';
         form.fields.forEach(f => {
           const li = document.createElement('li');
           li.textContent = `${f.label || 'Unlabeled'} (${f.type})`;
@@ -531,7 +533,7 @@ function renderNavPanel(silent = false) {
     list.className = 'flex flex-col gap-0.5';
     [...ci.emails, ...ci.phones].forEach(val => {
       const item = document.createElement('div');
-      item.className = 'text-xs text-slate-600 px-1 py-0.5';
+      item.className = 'text-xs text-slate-300 px-1 py-0.5';
       item.textContent = val;
       list.appendChild(item);
     });
@@ -548,12 +550,22 @@ function renderNavPanel(silent = false) {
     list.className = 'flex flex-col gap-1';
     contentLinks.slice(0, 20).forEach(link => {
       const item = document.createElement('div');
-      item.className = 'flex items-center gap-2 px-2 py-1.5 rounded-lg cursor-pointer hover:bg-slate-50 border border-transparent hover:border-slate-200 transition-all group';
+      item.className = 'flex items-center gap-2 px-2 py-1.5 rounded-lg cursor-pointer hover:bg-[#2a2a2a] border border-transparent hover:border-[#333333] transition-all group';
       item.setAttribute('role', 'link');
       item.setAttribute('tabindex', '0');
       item.setAttribute('aria-label', `Navigate to link: ${link.text}`);
-      item.innerHTML = `<span class="w-1.5 h-1.5 bg-violet-400 rounded-full flex-shrink-0" aria-hidden="true"></span><span class="text-sm text-slate-700 flex-1 truncate">${escHtml(link.text)}</span><span class="text-xs text-slate-300 truncate max-w-[120px]" aria-hidden="true">${escHtml((() => { try { return new URL(link.href).hostname; } catch { return link.href.slice(0, 30); } })())}</span>`;
-      item.addEventListener('click', () => { jumpToXPath(link.xpath); speak('Jumping to link: ' + link.text); });
+      item.innerHTML = `<span class="w-1.5 h-1.5 bg-violet-400 rounded-full flex-shrink-0" aria-hidden="true"></span><span class="text-sm text-slate-200 flex-1 truncate">${escHtml(link.text)}</span><span class="text-xs text-slate-600 truncate max-w-[120px]" aria-hidden="true">${escHtml((() => { try { return new URL(link.href).hostname; } catch { return link.href.slice(0, 30); } })())}</span>`;
+      item.addEventListener('click', () => {
+        if (isExternalLink(link.href)) {
+          showLinkOptions(link.href, link.text);
+        } else if (isSamePageAnchor(link.href)) {
+          jumpToXPath(link.xpath);
+          speak('Jumping to section: ' + link.text);
+        } else {
+          jumpToXPath(link.xpath);
+          speak('Jumping to: ' + link.text);
+        }
+      });
       item.addEventListener('keydown', e => { if (e.key === 'Enter') item.click(); });
       list.appendChild(item);
     });
@@ -569,7 +581,7 @@ function renderNavPanel(silent = false) {
     chips.className = 'flex flex-wrap gap-1.5';
     pageData.landmarks.forEach(lm => {
       const chip = document.createElement('button');
-      chip.className = 'text-xs px-3 py-1.5 rounded-full border border-teal-200 text-teal-600 bg-teal-50 hover:bg-teal-500 hover:text-white hover:border-teal-500 transition-colors cursor-pointer';
+      chip.className = 'text-xs px-3 py-1.5 rounded-full border border-teal-900 text-teal-300 bg-teal-950 hover:bg-teal-600 hover:text-white hover:border-teal-600 transition-colors cursor-pointer';
       chip.textContent = lm.label || lm.role;
       chip.setAttribute('aria-label', `Jump to ${lm.role}: ${lm.label}`);
       chip.addEventListener('click', () => { jumpToXPath(lm.xpath); speak('Jumping to ' + lm.label); });
@@ -586,7 +598,7 @@ function renderNavPanel(silent = false) {
     chips.className = 'flex flex-wrap gap-1.5';
     pageData.headings.slice(0, 12).forEach(h => {
       const chip = document.createElement('button');
-      chip.className = 'text-xs px-3 py-1.5 rounded-full border border-slate-200 text-slate-500 bg-white hover:bg-violet-600 hover:text-white hover:border-violet-600 transition-colors cursor-pointer';
+      chip.className = 'text-xs px-3 py-1.5 rounded-full border border-[#333333] text-slate-400 bg-[#2a2a2a] hover:bg-violet-600 hover:text-white hover:border-violet-600 transition-colors cursor-pointer';
       chip.textContent = `H${h.level} · ${h.text.slice(0, 30)}`;
       chip.setAttribute('aria-label', `Jump to heading: ${h.text}`);
       chip.addEventListener('click', () => { jumpToXPath(h.xpath); speak('Jumping to ' + h.text); });
@@ -668,4 +680,94 @@ function escHtml(str) {
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;');
+}
+
+function isExternalLink(href) {
+  try {
+    const url = new URL(href);
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return false;
+    if (pageData?.url) {
+      const page = new URL(pageData.url);
+      if (url.hostname === page.hostname && url.pathname === page.pathname) return false;
+    }
+    return true;
+  } catch { return false; }
+}
+
+function isSamePageAnchor(href) {
+  if (!pageData?.url) return false;
+  try {
+    const url = new URL(href);
+    const page = new URL(pageData.url);
+    return url.hostname === page.hostname && url.pathname === page.pathname && url.hash !== '';
+  } catch { return false; }
+}
+
+function cancelLinkPreview(silent = false) {
+  _previewPending = null;
+  if (_previewKeyListener) { _previewKeyListener(); _previewKeyListener = null; }
+  const el = document.getElementById('link-preview-options');
+  if (el) el.remove();
+  if (!silent) speak('Cancelled.');
+}
+
+function showLinkOptions(href, linkText) {
+  cancelLinkPreview(true);
+  _previewPending = { url: href, linkText };
+
+  // Switch to Q&A tab so buttons appear in the chat log
+  const qaTab = [...tabs].find(t => t.dataset.panel === 'chat');
+  qaTab?.click();
+
+  speak(`Link: ${linkText}. Press 1 for quick summary, press 2 to go there, or Escape to cancel.`);
+
+  const wrapper = document.createElement('div');
+  wrapper.id = 'link-preview-options';
+  wrapper.className = 'flex justify-start';
+  wrapper.innerHTML = `<div class="flex flex-col gap-2 p-3 bg-[#2a2a2a] rounded-2xl rounded-bl-sm max-w-[85%]" role="group" aria-label="Link options"><div class="text-xs text-slate-400 mb-1">Link: <span class="text-slate-200">${escHtml(linkText.slice(0, 60))}</span></div><div class="flex gap-2"><button id="btn-preview-summary" class="flex-1 text-xs px-3 py-2 rounded-lg border border-violet-600 text-violet-300 bg-violet-950 hover:bg-violet-600 hover:text-white transition-colors">1 · Quick Summary</button><button id="btn-preview-go" class="flex-1 text-xs px-3 py-2 rounded-lg border border-[#333333] text-slate-300 bg-[#1a1a1a] hover:bg-[#333333] transition-colors">2 · Go There</button></div></div>`;
+
+  chatLog.appendChild(wrapper);
+  chatLog.scrollTop = chatLog.scrollHeight;
+
+  wrapper.querySelector('#btn-preview-summary').addEventListener('click', () => executeLinkPreview('summary'));
+  wrapper.querySelector('#btn-preview-go').addEventListener('click', () => executeLinkPreview('go'));
+
+  function keyHandler(e) {
+    if (e.key === '1') executeLinkPreview('summary');
+    else if (e.key === '2') executeLinkPreview('go');
+    else if (e.key === 'Escape') cancelLinkPreview();
+  }
+  document.addEventListener('keydown', keyHandler);
+  _previewKeyListener = () => document.removeEventListener('keydown', keyHandler);
+}
+
+async function executeLinkPreview(choice) {
+  if (!_previewPending) return;
+  const { url, linkText } = _previewPending;
+  cancelLinkPreview(true);
+
+  if (choice === 'go') {
+    speak('Navigating to ' + linkText);
+    chrome.tabs.query({ active: true, currentWindow: true }, (activeTabs) => {
+      if (activeTabs[0]?.id) chrome.tabs.update(activeTabs[0].id, { url });
+    });
+    return;
+  }
+
+  // choice === 'summary'
+  speak('Fetching summary. Please wait.');
+  const typing = appendTyping();
+
+  chrome.runtime.sendMessage({ type: 'FETCH_PREVIEW', url }, async (resp) => {
+    typing.remove();
+    if (chrome.runtime.lastError || !resp?.ok || !resp.data) {
+      const msg = 'Could not fetch a summary for that link.';
+      appendMsg('assistant', msg);
+      speak(msg);
+      return;
+    }
+    const summary = await generateLinkPreview(resp.data);
+    appendMsg('assistant', summary);
+    speak(summary, { interrupt: true });
+  });
 }
