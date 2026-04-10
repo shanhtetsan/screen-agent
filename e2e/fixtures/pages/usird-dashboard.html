@@ -1,0 +1,139 @@
+<html lang="en"><head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>USIRD Connect</title>
+    <link rel="icon" type="image/x-icon" href="img/USIRD App Logo.png">
+    <link href="https://fonts.googleapis.com/css2?family=Playfair+Display:wght@400;700&amp;display=swap" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=Montserrat:wght@400;700&amp;display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="/v1/styles.css?v=1775328752">
+    <!-- Meta Tags for SEO -->
+    <meta name="description" content="USIRD Connect - Your gateway to connecting with USIRD resources and community.">
+    <meta name="keywords" content="USIRD, Connect, Resources, Community">
+    <meta name="author" content="USIRD Connect Team">
+    <!-- Open Graph Meta Tags for Social Media -->
+    <meta property="og:title" content="USIRD Connect">
+    <meta property="og:description" content="Your gateway to connecting with USIRD resources and community.">
+    <meta property="og:image" content="https://usird.org/img/U Kyaw Moe Tun.jpg">
+    <meta property="og:url" content="https://www.usird.org">
+    <meta property="og:type" content="website">
+</head>
+<body>
+    <div class="wrapper">
+        <header role="banner">
+            <!-- Navigation -->
+<style>
+    /* Admin Tools Dropdown */
+.dropdown {
+    position: relative;
+    display: inline-block;
+}
+
+.dropbtn {
+    background-color: var(--secondary-color);
+    color: var(--primary-color);
+    font-weight: bold;
+    font-size: 16px;
+    padding: 10px 20px;
+    margin: 0 10px;
+    border: none;
+    border-radius: 5px;
+    cursor: pointer;
+    font-family: 'Playfair Display', serif;
+}
+
+.dropbtn:hover {
+    background-color: #eaeaea;
+}
+
+.dropdown-content {
+    display: none;
+    position: absolute;
+    background-color: var(--secondary-color);
+    min-width: 240px;
+    box-shadow: 0px 4px 8px rgba(0,0,0,0.15);
+    z-index: 1200;
+    border-radius: 5px;
+    overflow: hidden;
+}
+
+.dropdown-content a {
+    color: var(--primary-color);
+    padding: 12px 16px;
+    text-decoration: none;
+    display: block;
+    font-weight: bold;
+    font-family: 'Playfair Display', serif;
+}
+
+.dropdown-content a:hover {
+    background-color: #f5f5f5;
+}
+
+.dropdown:hover .dropdown-content {
+    display: block;
+}
+
+.dropdown-group-title {
+    padding: 10px 16px;
+    font-size: 0.85rem;
+    font-weight: bold;
+    color: var(--primary-color);
+    background-color: #f2f2f2;
+    border-bottom: 1px solid #ddd;
+    text-transform: uppercase;
+    font-family: 'Playfair Display', serif;
+}
+
+
+</style>
+
+<div class="nav-overlay" onclick="toggleNav()" aria-hidden="true"></div>
+<div class="header-content">
+    <span class="hamburger" onclick="toggleNav()" aria-label="Toggle navigation menu">☰</span>
+    <h1>USIRD Connect</h1>
+    <nav class="nav-links" role="navigation">
+                    <a href="/v1/index.php">About</a>
+            <a href="/v1/articleMenu.php">Education</a>
+
+                            <a href="/v1/clientDashboard.php" style="white-space: nowrap;">Log In</a>
+            
+            
+                    
+        <!-- Admin-only links -->
+            </nav>
+</div>
+        </header>
+
+<main>
+    <h1 class="center-title">Login</h1>
+    
+    <!-- Login Error Message -->
+    
+    <!-- Login Form -->
+    <form class="small-form" action="/v1/php/authenticate.php" method="post">        
+        <label for="email">Email:</label>
+        <input type="text" id="email" name="email" required="">
+
+        <label for="password">Password:</label>
+        <input type="password" id="password" name="password" required="">
+
+        <button type="submit">Submit</button>
+    </form>
+
+    <!-- Register Button -->
+    <div style="text-align: center; margin-top: 20px;">
+        <p>Don't have an account?</p>
+        <a href="register.php" style="text-decoration: none;">
+            <button style="padding: 10px 20px; background-color: #6a1b1a; color: #fff; border: none; border-radius: 5px; cursor: pointer;">
+                Register
+            </button>
+        </a>
+    </div>
+
+</main>
+
+        </div>
+        <!-- Reference for Javascript File -->
+        <script src="/v1/scripts.js?v=1775328752"></script>
+    
+</body></html>

@@ -18,8 +18,8 @@ export async function startListening() {
 
   // Explicitly request mic permission first 
   try{
-    await navigator.mediaDevices.getUserMedia({audio: true});
-
+    const stream = await navigator.mediaDevices.getUserMedia({audio: true});
+    stream.getTracks().forEach(t => t.stop());
   } catch (err) {
     _onEnd && _onEnd(null,"not-allowed");
     return

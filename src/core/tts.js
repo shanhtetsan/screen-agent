@@ -58,6 +58,7 @@ export function announce(message, priority = 'polite') {
   _speaking = false;
   _paused = false;
   _currentText = message;
+  _speaking = true;
   chrome.tts.speak(message, {
     rate: _rate || 1.0,
     enqueue: false,
@@ -68,7 +69,6 @@ export function announce(message, priority = 'polite') {
       }
     }
   });
-  _speaking = true;
 }
 
 export function stop() {
@@ -98,6 +98,7 @@ export function resume() {
 export async function loadPrefs() {
   return new Promise(resolve => {
     chrome.storage.local.get(['tts_rate', 'tts_pitch', 'tts_enabled'], (prefs) => {
+      if (chrome.runtime.lastError) { resolve(); return; }
       if (prefs.tts_rate) _rate = prefs.tts_rate;
       if (prefs.tts_pitch) _pitch = prefs.tts_pitch;
       if (prefs.tts_enabled !== undefined) _enabled = prefs.tts_enabled;
@@ -107,5 +108,7 @@ export async function loadPrefs() {
 }
 
 export async function savePrefs() {
-  chrome.storage.local.set({ tts_rate: _rate, tts_pitch: _pitch, tts_enabled: _enabled });
+  chrome.storage.local.set({ tts_rate: _rate, tts_pitch: _pitch, tts_enabled: _enabled }, () => {
+    if (chrome.runtime.lastError) { /* storage full or unavailable — ignore */ }
+  });
 }

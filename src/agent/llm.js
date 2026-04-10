@@ -11,6 +11,7 @@ const FALLBACK_MODEL_ID = 'Llama-3.2-1B-Instruct-q4f32_1-MLC';
 
 let engine = null;
 let engineStatus = 'idle'; // idle | loading | ready | error | unavailable
+let _loadingPromise = null; // shared across calls to prevent duplicate inits
 
 export function getEngineStatus() { return engineStatus; }
 
@@ -19,13 +20,16 @@ export function getEngineStatus() { return engineStatus; }
  * Resolves true on success, false on failure.
  */
 export async function initEngine(progressCb) {
-  let _loadingPromise = null;
   if (engineStatus === 'ready') return true;
   if (engineStatus === 'loading') {
     // If already loading, return the existing promise to avoid duplicate inits
     return _loadingPromise;
-  } 
+  }
 
+  const { modelDownloaded } = await new Promise(r =>
+    chrome.storage.local.get('modelDownloaded', r)
+  );
+  const isFirstDownload = !modelDownloaded;
 
   // Check WebGPU availability
   if (!navigator.gpu) {
@@ -51,7 +55,7 @@ export async function initEngine(progressCb) {
    try {
     engineStatus = 'loading';
     progressCb && progressCb(0, 'Initializing local model…');
-    announce('Downloading AI model, around 1.5 gigabytes. Please wait.', 'assertive');
+    if (isFirstDownload) announce('Downloading AI model, around 1.5 gigabytes. Please wait.', 'assertive');
 
     const _announced = new Set();
     engine = await CreateMLCEngine(resolvedModelId, {
@@ -65,21 +69,22 @@ export async function initEngine(progressCb) {
         ]) {
           if (pct >= threshold && !_announced.has(threshold)) {
             _announced.add(threshold);
-            announce(msg, 'polite');
+            if (isFirstDownload) announce(msg, 'polite');
           }
         }
       },
     });
 
     engineStatus = 'ready';
+    if (isFirstDownload) chrome.storage.local.set({ modelDownloaded: true });
     progressCb && progressCb(100, 'Model ready');
-    announce('AI model ready.', 'assertive');
+    if (isFirstDownload) announce('AI model ready.', 'assertive');
     return true;
   } catch (err) {
     console.error('[ScreenAgent/LLM]', err);
     engineStatus = 'error';
     progressCb && progressCb(100, 'Model failed to load — using heuristic mode');
-    announce('AI model unavailable. Using built-in mode.', 'assertive');
+    if (isFirstDownload) announce('AI model unavailable. Using built-in mode.', 'assertive');
     return false;
   }
 })();
@@ -118,6 +123,56 @@ export async function generateOutline(pageData) {
  * Returns { answer, sourceText, sourceXPath }
  */
 export async function answerQuestion(question, pageData, history=[]) {
+  const lowerQuestion = question.toLowerCase();
+
+  // Structured shortcut for common profile-card questions.
+  if (Array.isArray(pageData.infoCards) && pageData.infoCards.length > 0) {
+    const instructorCard = pageData.infoCards.find(card =>
+      /instructor|teacher|professor/i.test(card.label)
+    );
+
+    if (instructorCard) {
+      const sourceText = instructorCard.text.slice(0, 80) + '…';
+      const sourceXPath = instructorCard.xpath;
+
+      if (
+        /name/.test(lowerQuestion) &&
+        /instructor|teacher|professor/.test(lowerQuestion) &&
+        instructorCard.primaryText
+      ) {
+        return {
+          answer: `The instructor's name is ${instructorCard.primaryText}.`,
+          sourceText,
+          sourceXPath,
+        };
+      }
+
+      if (/email/.test(lowerQuestion) && instructorCard.email) {
+        return {
+          answer: `The instructor's email is ${instructorCard.email}.`,
+          sourceText,
+          sourceXPath,
+        };
+      }
+
+      if (/(phone|number|call)/.test(lowerQuestion) && instructorCard.phone) {
+        return {
+          answer: `The instructor's phone number is ${instructorCard.phone}.`,
+          sourceText,
+          sourceXPath,
+        };
+      }
+
+      if (/(office|room|location)/.test(lowerQuestion) && instructorCard.office) {
+        return {
+          answer: `The instructor's office is ${instructorCard.office}.`,
+          sourceText,
+          sourceXPath,
+        };
+      }
+    }
+  }
+
   // Retrieve best-matching segments
   const context = retrieveSegments(question, pageData.segments, 6);
   const contextStr = context.map((s, i) => `[${i+1}] (${s.tag}): ${s.text}`).join('\n\n');
@@ -283,4 +338,3 @@ function tokenize(str) {
     .split(/\s+/)
     .filter(w => w && !STOP_WORDS.has(w));
 }
-

@@ -35,9 +35,7 @@ export default defineConfig({
     assetsInlineLimit: 0,
     rollupOptions: {
       input: {
-        popup:       resolve(__dirname, 'pages/popup.html'),
         sidepanel:   resolve(__dirname, 'pages/sidepanel.html'),
-        'first-run': resolve(__dirname, 'pages/first-run.html'),
         background:  resolve(__dirname, 'src/background/background.js'),
         content:     resolve(__dirname, 'src/core/content.js'),
       },

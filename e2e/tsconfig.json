@@ -1,0 +1,10 @@
+{
+  "compilerOptions": {
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "target": "ES2022",
+    "esModuleInterop": true,
+    "allowImportingTsExtensions": false,
+    "types": ["node", "@playwright/test"]
+  }
+}

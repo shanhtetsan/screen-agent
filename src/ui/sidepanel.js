@@ -1,11 +1,10 @@
 // sidepanel.js — main controller for the Screen Agent Side Panel UI
-// Mirrors popup.js but adds per-tab state persistence and tab-switch awareness.
+// Primary (and only) UI surface. Handles per-tab state persistence and tab-switch awareness.
 // State is saved to chrome.storage.session after every analysis and Q&A turn.
 
 import { initEngine, generateOutline, answerQuestion, getEngineStatus, generateLinkPreview } from '../agent/llm.js';
 import { speak, stop as ttsStop, pause as ttsPause, resume as ttsResume, isPaused, loadPrefs, setRate, announce } from '../core/tts.js';
 import { init as asrInit, startListening, stopListening, isActive as asrIsActive } from '../core/asr.js';
-
 // ── DOM refs ──────────────────────────────────────────────────────────────────
 const $ = id => document.getElementById(id);
 
@@ -17,10 +16,8 @@ const loadPct         = $('load-pct');
 
 const tabs            = document.querySelectorAll('.tab');
 
-const outlineEmpty    = $('outline-empty');
-const outlineContent  = $('outline-content');
-const btnAnalyze      = $('btn-analyze');
-const btnAnalyzeNav   = $('btn-analyze-nav');
+const pageMapEmpty    = $('page-map-empty');
+const pageMapContent  = $('page-map-content');
 
 const chatLog         = $('chat-log');
 const chatInput       = $('chat-input');
@@ -29,15 +26,21 @@ const btnVoice        = $('btn-voice');
 const voiceStatus     = $('voice-status');
 const voiceTranscript = $('voice-transcript');
 
-const navEmpty        = $('nav-empty');
-const navContent      = $('nav-content');
-
 // ── State ─────────────────────────────────────────────────────────────────────
 let pageData    = null;   // extracted page structure
 let chatHistory = [];     // { role, content }[]
 let currentTabId = null;  // active Chrome tab id — set during boot
 let _previewPending = null;    // { url, linkText } when waiting for user choice
 let _previewKeyListener = null; // cleanup fn for keyboard handler
+let _pendingPageData = null;   // PAGE_UPDATED data held until user clicks Refresh
+let _analysisTimeout = null;
+let _lastRenderedSignature = null;
+let _lastOutlineLines = []; // LLM-parsed outline lines from last render
+let _lastGistLine = '';     // LLM-parsed gist from last render
+
+let _ttsEnabled = true; 
+
+const ANALYSIS_TIMEOUT_MS = 8000;
 
 
 
@@ -48,6 +51,7 @@ function setupTTSControls() {
   const iconResume = document.getElementById('icon-resume');
   const speedSlider = document.getElementById('tts-speed');
   const speedLabel  = document.getElementById('tts-speed-label');
+  const btnSRMode  = document.getElementById('btn-sr-mode');
   let _rateDebounce = null; // prevent TTS restart on every px of slider drag
 
 
@@ -86,6 +90,30 @@ function setupTTSControls() {
 
   });
 
+  // Screen reader mode toggle
+  btnSRMode.addEventListener('click', () => {
+    _ttsEnabled = !_ttsEnabled;
+    chrome.storage.local.set({ srMode: !_ttsEnabled });
+    
+    if (!_ttsEnabled) {
+      // Screen reader mode ON (TTS disabled)
+      ttsStop();
+      btnSRMode.classList.add('bg-violet-600', 'text-white', 'border-violet-600');
+      btnSRMode.classList.remove('text-slate-400', 'hover:bg-violet-950', 'hover:text-violet-400');
+      btnSRMode.setAttribute('aria-label', 'Enable Screen Agent voice');
+      announce('Screen reader mode on. Screen Agent voice disabled.', 'assertive');
+    } else {
+      // Screen reader mode OFF (TTS enabled)
+      btnSRMode.classList.remove('bg-violet-600', 'text-white', 'border-violet-600');
+      btnSRMode.classList.add('text-slate-400', 'hover:bg-violet-950', 'hover:text-violet-400');
+      btnSRMode.setAttribute('aria-label', 'Enable screen reader mode');
+      announce('Screen Agent voice enabled.', 'assertive');
+    }
+  });
+
+  // Set initial aria-label
+  btnSRMode.setAttribute('aria-label', 'Enable screen reader mode');
+
   chrome.storage.local.get('tts_rate', (prefs) => {
     if (prefs.tts_rate) {
       speedSlider.value = prefs.tts_rate;
@@ -95,49 +123,324 @@ function setupTTSControls() {
   });
 }
 
-// ── Boot ──────────────────────────────────────────────────────────────────────
-(async () => {
-  await loadPrefs();
+// ── Stale banner ──────────────────────────────────────────────────────────────
+function showStaleBanner(onRefresh) {
+  hideStaleBanner();
+
+  const banner = document.createElement('div');
+  banner.id = 'stale-banner';
+  banner.setAttribute('aria-live', 'polite');
+  banner.setAttribute('role', 'status');
+  banner.className = 'flex items-center justify-between gap-2 px-3 py-2 text-xs text-slate-300 bg-[#1e1e1e] border-b border-[#333] mb-1';
+  banner.innerHTML = `
+    <span>Page content has changed. Refresh to update.</span>
+    <div class="flex items-center gap-1">
+      <button id="stale-refresh-btn" class="px-2 py-1 rounded bg-violet-700 text-white text-xs hover:bg-violet-600 focus:outline-none focus:ring-2 focus:ring-violet-500" aria-label="Refresh page analysis">Refresh</button>
+      <button id="stale-dismiss-btn" class="px-2 py-1 rounded text-slate-400 hover:text-white focus:outline-none" aria-label="Dismiss">✕</button>
+    </div>
+  `;
+
+  const tabsEl = tabs[0]?.parentElement;
+  if (tabsEl?.parentElement) tabsEl.parentElement.insertBefore(banner, tabsEl);
+
+  banner.querySelector('#stale-refresh-btn').addEventListener('click', () => {
+    hideStaleBanner();
+    if (onRefresh) onRefresh();
+  });
+  banner.querySelector('#stale-dismiss-btn').addEventListener('click', () => hideStaleBanner());
+  banner.addEventListener('keydown', e => { if (e.key === 'Escape') hideStaleBanner(); });
+  banner.querySelector('#stale-refresh-btn').focus();
+}
+
+function hideStaleBanner() {
+  document.getElementById('stale-banner')?.remove();
+  _pendingPageData = null;
+}
+
+// ── Setup flow ────────────────────────────────────────────────────────────────
+// Ported from the former first-run.js, adapted for inline side-panel display.
+// Uses chrome.tts directly (not the tts.js wrapper) so onEnd callbacks work.
+
+const _setupState = { currentStep: 0, selectedRate: 1.0, ttsRate: 1.0 };
+
+function setupSpeak(text, { rate, onEnd } = {}) {
+  chrome.tts.speak(text, {
+    rate: rate ?? _setupState.ttsRate,
+    onEvent(e) { if (onEnd && (e.type === 'end' || e.type === 'error')) onEnd(); },
+  });
+  const mirror = $('setup-tts-mirror');
+  if (mirror) {
+    requestAnimationFrame(() => {
+      mirror.textContent = '';
+      requestAnimationFrame(() => { mirror.textContent = text; });
+    });
+  }
+}
+
+async function setupGoToStep(n) {
+  const steps = document.querySelectorAll('#setup-flow .setup-step');
+  const dots  = document.querySelectorAll('#setup-flow .step-dot');
+
+  steps.forEach((s, i) => s.classList.toggle('hidden', i !== n));
+  dots.forEach((d, i) => {
+    if (i === n) d.setAttribute('aria-current', 'step');
+    else         d.removeAttribute('aria-current');
+  });
+  _setupState.currentStep = n;
+
+  // Focus the primary button in the new step after layout settles
+  setTimeout(() => {
+    const step = steps[n];
+    const target = step?.querySelector('button:not([hidden]), input[type="radio"]');
+    target?.focus();
+  }, 50);
+
+  if (n === 0) {
+    setupSpeak('Welcome to Screen Agent. This short setup takes about one minute. Press Enter or click Begin setup to start.');
+  } else if (n === 1) {
+    setupSpeak('Step 1: Microphone access. Chrome will ask for microphone permission. Please select Allow.');
+    setupMicStep();
+  } else if (n === 2) {
+    setupSpeak('Step 2: Speech rate. Use arrow keys to choose a speed, then press Confirm speed.');
+    setupRateStep();
+  } else if (n === 3) {
+    setupSpeak('Step 3: System check. Checking whether your device supports the on-device AI model.');
+    setupSystemCheckStep();
+  } else if (n === 4) {
+    setupSpeak('Setup complete. Screen Agent is ready to use.');
+    setupReadyStep();
+  }
+}
+
+function setupMicStep() {
+  const statusEl = $('setup-mic-status');
+  const retryBtn = $('setup-btn-mic-retry');
+  const skipBtn  = $('setup-btn-mic-skip');
+
+  skipBtn.addEventListener('click', () => {
+    chrome.storage.local.set({ micGranted: false });
+    setupGoToStep(2);
+  }, { once: true });
+
+  function requestMic() {
+    navigator.mediaDevices.getUserMedia({ audio: true })
+      .then(stream => {
+        stream.getTracks().forEach(t => t.stop());
+        chrome.storage.local.set({ micGranted: true });
+        statusEl.textContent = 'Microphone access granted.';
+        setupSpeak('Microphone access granted. Moving on.');
+        setTimeout(() => setupGoToStep(2), 1800);
+      })
+      .catch(() => {
+        chrome.storage.local.set({ micGranted: false });
+        statusEl.textContent = 'Microphone access denied.';
+        setupSpeak('Microphone access was denied. Press Retry microphone to try again, or Continue without microphone to skip.');
+        retryBtn.hidden = false;
+        setTimeout(() => retryBtn.focus(), 50);
+        retryBtn.addEventListener('click', () => {
+          retryBtn.hidden = true;
+          statusEl.textContent = '';
+          requestMic();
+        }, { once: true });
+      });
+  }
+  requestMic();
+}
+
+function setupRateStep() {
+  const fieldset   = $('setup-rate-fieldset');
+  const confirmBtn = $('setup-btn-rate-confirm');
+  const radios     = [...document.querySelectorAll('input[name="setup-rate"]')];
+
+  const checked = radios.find(r => r.checked);
+  if (checked) _setupState.selectedRate = parseFloat(checked.value);
+
+  radios.forEach(radio => {
+    radio.addEventListener('change', () => {
+      _setupState.selectedRate = parseFloat(radio.value);
+      setupSpeak('Like this speed?', { rate: _setupState.selectedRate });
+    });
+  });
+
+  fieldset.addEventListener('keydown', e => {
+    if (e.key === 'Enter') { e.preventDefault(); confirmRate(); }
+  });
+
+  confirmBtn.addEventListener('click', confirmRate, { once: true });
+
+  function confirmRate() {
+    _setupState.ttsRate = _setupState.selectedRate;
+    chrome.storage.local.set({ speechRate: _setupState.selectedRate, tts_rate: _setupState.selectedRate });
+    setupSpeak('Speech rate saved.', { rate: _setupState.ttsRate });
+    setTimeout(() => setupGoToStep(3), 1200);
+  }
+}
+
+async function setupSystemCheckStep() {
+  const statusEl = $('setup-system-status');
+  const THREE_GB  = 3 * 1024 ** 3;
+  const MODEL_3B  = 'Llama-3.2-3B-Instruct-q4f32_1-MLC';
+  const MODEL_1B  = 'Llama-3.2-1B-Instruct-q4f32_1-MLC';
+  let modelId, announcement;
+
+  if (!navigator.gpu) {
+    modelId = null;
+    statusEl.textContent = 'No WebGPU support. Screen Agent will use heuristic mode.';
+    announcement = 'System check complete. Your device does not support WebGPU. Screen Agent will use heuristic mode without the AI model.';
+  } else {
+    const adapter = await navigator.gpu.requestAdapter().catch(() => null);
+    if (!adapter) {
+      modelId = null;
+      statusEl.textContent = 'WebGPU adapter unavailable. Using heuristic mode.';
+      announcement = 'System check complete. A WebGPU adapter could not be found. Screen Agent will use heuristic mode.';
+    } else if (adapter.limits.maxBufferSize >= THREE_GB) {
+      modelId = MODEL_3B;
+      statusEl.textContent = `Capable GPU detected. Will use the 3B model.`;
+      announcement = 'System check complete. Capable GPU detected. Screen Agent will use the 3 billion parameter model for best results.';
+    } else {
+      modelId = MODEL_1B;
+      statusEl.textContent = `GPU detected. Will use the 1B model.`;
+      announcement = 'System check complete. GPU detected. Screen Agent will use the 1 billion parameter model.';
+    }
+  }
+
+  chrome.storage.local.set({ modelId });
+  setupSpeak(announcement, { onEnd: () => setupGoToStep(4) });
+}
+
+function setupReadyStep() {
+  chrome.storage.local.set({ setupComplete: true });
+  const countdownEl = $('setup-countdown');
+  let seconds = 5;
+  countdownEl.textContent = `Starting in ${seconds}…`;
+  const timer = setInterval(() => {
+    seconds -= 1;
+    if (seconds <= 0) {
+      clearInterval(timer);
+      countdownEl.textContent = 'Starting…';
+      // Transition from setup to normal panel
+      $('setup-flow').hidden = true;
+      initNormalPanel();
+    } else {
+      countdownEl.textContent = `Starting in ${seconds}…`;
+    }
+  }, 1000);
+}
+
+function startSetupFlow() {
+  $('setup-btn-begin').addEventListener('click', () => setupGoToStep(1), { once: true });
+  setupGoToStep(0);
+}
+
+// ── Normal panel init ─────────────────────────────────────────────────────────
+function initNormalPanel() {
+  $('normal-panel').hidden = false;
   setupTabs();
   setupTTSControls();
-  setupOutlinePanel();
   setupChatPanel();
-  setupNavPanel();
   startModelLoad();
 
-  // Capture the active tab id so we can key session storage correctly
+  // Load screen reader mode preference
+  chrome.storage.local.get('srMode', (result) => {
+    if (result.srMode) {
+      _ttsEnabled = false;
+      const btnSRMode = document.getElementById('btn-sr-mode');
+      if (btnSRMode) {
+        btnSRMode.classList.add('bg-violet-600', 'text-white', 'border-violet-600');
+        btnSRMode.classList.remove('text-slate-400', 'hover:bg-violet-950', 'hover:text-violet-400');
+        btnSRMode.setAttribute('aria-label', 'Enable Screen Agent voice');
+      }
+    }
+  });
+
   chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
     currentTabId = tabs[0]?.id ?? null;
   });
 
-  // ── Tab switch listener ────────────────────────────────────────────────────
-  // Background broadcasts TAB_SWITCHED whenever the user activates a different
-  // tab or a tab finishes loading. We restore saved state or clear for new pages.
+  requestCurrentPageAnalysis();
+}
+
+// ── Boot ──────────────────────────────────────────────────────────────────────
+(async () => {
+  await loadPrefs();
+
+  // Always register the message listener (needed whether in setup or normal mode)
   chrome.runtime.onMessage.addListener((msg) => {
+    if (msg.type === 'PAGE_UPDATED' && msg.pageData) {
+      clearAnalysisTimeout();
+      handlePageUpdated(msg.pageData, {
+        fromCache: !!msg.fromCache,
+        shouldSpeak: !msg.fromCache,
+      });
+      return;
+    }
+
+    if (msg.type === 'PAGE_STALE') {
+      if (pageData) {
+        showStaleBanner(() => {
+          requestCurrentPageAnalysis({ silent: true });
+        });
+      }
+      return;
+    }
+
+    if (msg.type === 'ANALYSIS_FAILED') {
+      clearAnalysisTimeout();
+      // Extraction failed after retries — surface a useful message in the outline empty state
+      if (pageMapEmpty) {
+        const p = pageMapEmpty.querySelector('p');
+        if (p) p.textContent = 'Could not read this page. Try refreshing and reopening the panel.';
+      }
+      return;
+    }
+
     if (msg.type !== 'TAB_SWITCHED') return;
+
+    // Stop any active voice recording before switching tab state
+    if (asrIsActive()) {
+      stopListening();
+      btnVoice.classList.remove('active', 'bg-red-500', 'text-white', 'border-red-500');
+      btnVoice.setAttribute('aria-label', 'Start voice input');
+      voiceStatus.classList.add('hidden');
+    }
 
     currentTabId = msg.tabId;
 
     if (msg.wasAnalyzedBefore) {
-      // Restore the previous session for this tab
+      _lastRenderedSignature = null; // force re-render with cached data
       chrome.storage.session.get(`tab_${msg.tabId}`, (result) => {
         const saved = result[`tab_${msg.tabId}`];
-        if (!saved) return;
+        if (!saved) {
+          _lastRenderedSignature = null;
+          return;
+        };
         pageData    = saved.pageData    ?? null;
         chatHistory = saved.chatHistory ?? [];
-        restoreOutline(saved.outline);
+        restoreOutline(saved);
+        renderNavPanel(true);
         restoreChatHistory(saved.chatHistory);
-        speak('Welcome back. This page was analyzed earlier. Your previous conversation is here.');
+        if (_ttsEnabled) speak('Welcome back. This page was analyzed earlier. Your previous conversation is here.');
       });
     } else {
-      // New / unanalyzed page — reset UI
-      pageData    = null;
       chatHistory = [];
+      _lastGistLine = '';
+      _lastOutlineLines = [];
       clearOutline();
       clearChat();
-      speak('New page detected. Click Analyze to get started.');
+      _lastRenderedSignature = null;
+      pageData = null;
+      announce('New page detected.', 'polite');
+      requestCurrentPageAnalysis({ silent: true });
     }
   });
+
+  const { setupComplete } = await chrome.storage.local.get(['setupComplete']);
+  if (!setupComplete) {
+    $('setup-flow').hidden = false;
+    startSetupFlow();
+  } else {
+    initNormalPanel();
+  }
 })();
 
 // ── Model loading ─────────────────────────────────────────────────────────────
@@ -158,12 +461,19 @@ async function startModelLoad() {
   if (status === 'ready') {
     modelBadge.textContent = 'local LLM ✓';
     modelBadge.classList.add('ready', '!text-emerald-600', '!border-emerald-200', '!bg-emerald-50');
-    speak('Screen Agent ready. Local model loaded.', { interrupt: true });
+    if (_ttsEnabled) speak('Screen Agent ready. Local model loaded.', { interrupt: true });
   } else if (status === 'unavailable') {
     modelBadge.textContent = 'heuristic mode';
-    speak('Screen Agent ready. Using heuristic mode — WebGPU not available.', { interrupt: true });
+    if (_ttsEnabled) speak('Screen Agent ready. Using heuristic mode — WebGPU not available.', { interrupt: true });
   } else {
     modelBadge.textContent = 'heuristic mode';
+  }
+
+  // If page data arrived before the LLM was ready, the earlier renderOutline() call
+  // ran with no model available and produced only a heading fallback (or nothing).
+  // Now that the engine has initialized, re-render to get the full gist + outline.
+  if (pageData && pageMapContent.innerHTML === '') {
+    renderOutline({ shouldSpeak: true });
   }
 }
 
@@ -204,72 +514,26 @@ function setupTabs() {
 
 // ── Outline panel ─────────────────────────────────────────────────────────────
 function setupOutlinePanel() {
-  btnAnalyze.addEventListener('click', runAnalysis);
+  // No manual analyze button — auto-analysis via REQUEST_CURRENT_PAGE on open
 }
 
-async function runAnalysis() {
-  btnAnalyze.disabled = true;
-  btnAnalyzeNav && (btnAnalyzeNav.disabled = true);
-  btnAnalyze.textContent = 'Analyzing…';
+/**
+ * Build the outline DOM from parsed data and attach fresh event listeners.
+ * Always call this instead of setting innerHTML directly.
+ * @param {string} gistLine
+ * @param {string[]} outlineLines  LLM-formatted "- text" lines
+ * @param {object[]} headings      pageData.headings for XPath jump matching
+ */
+function buildOutlineDOM(gistLine, outlineLines, headings) {
+  pageMapContent.innerHTML = '';
 
-  announce('Analyzing page. Please wait.', 'assertive');
-
-  try {
-    pageData = await extractFromPage();
-    if(!pageData){
-      appendSystemMsg("Could not read this page. Try refreshing and reopening the extension.");
-      announce('Could not analyze this page.', 'assertive');
-      btnAnalyze.disabled = false;
-      btnAnalyze.textContent = "Analyze page";
-      btnAnalyzeNav && (btnAnalyzeNav.disabled = false);
-      btnAnalyzeNav && (btnAnalyzeNav.textContent = "Analyze page");
-      return;
-    }
-    await renderOutline();
-    renderNavPanel(true);
-    speak(pageData.gist || "Page analyzed.");
-
-    // Persist state for this tab after analysis
-    saveTabState(currentTabId, { pageData, chatHistory, outline: outlineContent.innerHTML });
-  } catch (err) {
-    console.error(err);
-    appendSystemMsg('Failed to extract page content. Try refreshing the page.');
-    announce('Could not analyze this page.', 'assertive');
-  }
-
-  btnAnalyze.disabled = false;
-  btnAnalyze.textContent = 'Re-analyze';
-  btnAnalyzeNav && (btnAnalyzeNav.disabled = false);
-  btnAnalyzeNav && (btnAnalyzeNav.textContent = 'Re-analyze');
-}
-
-async function renderOutline() {
-  if (!pageData) return;
-
-  const raw = await generateOutline(pageData);
-  const lines = raw.split('\n');
-  let gistLine = '';
-  const outlineLines = [];
-
-  for (const line of lines) {
-    if (line.startsWith('GIST:')) gistLine = line.replace('GIST:', '').trim();
-    else if (line.trim().startsWith('-')) outlineLines.push(line);
-  }
-  pageData.gist = gistLine; // save one-sentence AI summary for TTS
-
-  // Build DOM
-  outlineContent.innerHTML = '';
-
-  // Gist card
   if (gistLine) {
     const gistCard = document.createElement('div');
     gistCard.className = 'bg-violet-950 border border-violet-900 border-l-4 border-l-violet-500 rounded-lg px-3 py-2.5 text-sm text-slate-200 leading-relaxed';
     gistCard.innerHTML = `<div class="text-xs font-semibold text-violet-500 uppercase tracking-widest mb-1.5" style="font-family:'IBM Plex Mono',monospace">Page Summary</div>${escHtml(gistLine)}`;
-    outlineContent.appendChild(gistCard);
-
+    pageMapContent.appendChild(gistCard);
   }
 
-  // Outline tree
   if (outlineLines.length > 0) {
     const tree = document.createElement('div');
     tree.className = 'flex flex-col gap-1';
@@ -281,8 +545,7 @@ async function renderOutline() {
       const text = line.replace(/^\s*-\s*/, '').trim();
       if (!text) return;
 
-      // Find matching heading for jump
-      const matchHeading = pageData.headings.find(h =>
+      const matchHeading = (headings || []).find(h =>
         h.text.toLowerCase().includes(text.toLowerCase().slice(0, 20))
       );
 
@@ -302,14 +565,12 @@ async function renderOutline() {
       tree.appendChild(item);
     });
 
-    outlineContent.appendChild(tree);
-  }
-
-  // Fallback: use headings directly if LLM produced nothing
-  if (outlineLines.length === 0 && pageData.headings.length > 0) {
+    pageMapContent.appendChild(tree);
+  } else if ((headings || []).length > 0) {
+    // Fallback: use headings directly if LLM produced no outline lines
     const tree = document.createElement('div');
     tree.className = 'flex flex-col gap-1';
-    pageData.headings.slice(0, 10).forEach(h => {
+    headings.slice(0, 10).forEach(h => {
       const item = document.createElement('div');
       item.className = 'flex items-center gap-2 px-3 py-2 rounded-lg cursor-pointer hover:bg-[#2a2a2a] border border-transparent hover:border-[#333333] transition-all group';
       item.dataset.level = Math.min(h.level, 3);
@@ -321,11 +582,46 @@ async function renderOutline() {
       item.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') jumpToXPath(h.xpath); });
       tree.appendChild(item);
     });
-    outlineContent.appendChild(tree);
+    pageMapContent.appendChild(tree);
   }
 
-  outlineEmpty.style.display = 'none';
-  outlineContent.style.display = 'flex';
+  pageMapEmpty.style.display = 'none';
+  pageMapContent.style.display = 'flex';
+}
+
+async function renderOutline({ shouldSpeak = true } = {}) {
+  if (!pageData) return;
+
+  const raw = await generateOutline(pageData);
+  const lines = raw.split('\n');
+  let gistLine = '';
+  const outlineLines = [];
+
+  for (const line of lines) {
+    if (line.startsWith('GIST:')) gistLine = line.replace('GIST:', '').trim();
+    else if (line.trim().startsWith('-')) outlineLines.push(line);
+  }
+  pageData.gist = gistLine; // save one-sentence AI summary for TTS
+
+  // Track parsed outline data at module scope for subsequent saves
+  _lastGistLine = gistLine;
+  _lastOutlineLines = outlineLines;
+
+  buildOutlineDOM(gistLine, outlineLines, pageData.headings);
+
+  if (currentTabId) {
+    saveTabState(currentTabId, {
+      url: pageData.url,
+      pageData,
+      chatHistory,
+      outlineLines,
+      gistLine
+    });
+  }
+
+  if (shouldSpeak) {
+    if (_ttsEnabled) speak(gistLine || pageData?.title || 'Page ready.', { interrupt: true });
+  }
 }
 
 // ── Q&A / Chat panel ──────────────────────────────────────────────────────────
@@ -411,10 +707,17 @@ async function sendQuestion() {
     typing.remove();
     appendMsg('assistant', answer, sourceText, sourceXPath);
     chatHistory.push({ role: 'assistant', content: answer });
-    speak(answer, { interrupt: true });
+    if (chatHistory.length >= 20) chatHistory = chatHistory.slice(-20);
+    if (_ttsEnabled) speak(answer, { interrupt: true });
 
     // Persist updated chat history for this tab
-    saveTabState(currentTabId, { pageData, chatHistory, outline: outlineContent.innerHTML });
+    saveTabState(currentTabId, {
+      url: pageData?.url,
+      pageData,
+      chatHistory,
+      outlineLines: _lastOutlineLines,
+      gistLine: _lastGistLine
+    });
   } catch (err) {
     typing.remove();
     appendMsg('assistant', 'Sorry, something went wrong answering that question.');
@@ -467,27 +770,24 @@ function appendSystemMsg(text) {
   chatLog.appendChild(el);
 }
 
-// ── Navigate panel ────────────────────────────────────────────────────────────
-function setupNavPanel() {
-  // btnAnalyzeNav may be null if the nav panel hasn't rendered yet, so we check before adding listener
-  btnAnalyzeNav?.addEventListener('click', async () => {
-    if (!pageData) pageData = await extractFromPage();
-    renderNavPanel();
-  });
-}
-
 function renderNavPanel(silent = false) {
   if (!pageData) return;
-  navContent.innerHTML = '';
+  document.getElementById('page-map-details')?.remove();
+
+  const details = document.createElement('div');
+  details.id = 'page-map-details';
+  details.className = 'flex flex-col gap-3';
+  pageMapContent.appendChild(details);
 
   // TTS summary
   const actionCount = (pageData.keyActionLinks || []).length;
   const formCount = (pageData.forms || []).length;
   const contactCount = pageData.contactInfo ? pageData.contactInfo.emails.length + pageData.contactInfo.phones.length : 0;
+  const ieCount = (pageData.interactiveElements || []).length;
   const linkCount = (pageData.mainContentLinks || pageData.links || []).length;
  if(!silent){
    announce(
-    `Navigate panel. ${actionCount} key action${actionCount !== 1 ? 's' : ''}, ${formCount} form${formCount !== 1 ? 's' : ''}, ${contactCount} contact detail${contactCount !== 1 ? 's' : ''}, ${linkCount} page link${linkCount !== 1 ? 's' : ''}.`,
+    `Page map ready. ${actionCount} key action${actionCount !== 1 ? 's' : ''}, ${formCount} form${formCount !== 1 ? 's' : ''}, ${contactCount} contact detail${contactCount !== 1 ? 's' : ''}, ${ieCount} interactive element${ieCount !== 1 ? 's' : ''}, ${linkCount} content link${linkCount !== 1 ? 's' : ''}.`,
     'assertive'
   )
  };
@@ -501,6 +801,11 @@ function renderNavPanel(silent = false) {
     return el;
   }
 
+  const intro = document.createElement('div');
+  intro.className = 'pt-2 border-t border-[#333333]';
+  intro.innerHTML = `<div class="text-xs font-semibold text-slate-500 uppercase tracking-widest mb-2">Quick Access</div>`;
+  details.appendChild(intro);
+
   function emptyNote(msg) {
     const el = document.createElement('p');
     el.className = 'text-xs text-slate-400 italic';
@@ -509,7 +814,7 @@ function renderNavPanel(silent = false) {
   }
 
   // ── Section 1: Key Actions ────────────────────────────────────────────────
-  navContent.appendChild(makeSection('Key Actions'));
+  details.appendChild(makeSection('Key Actions'));
   const keyLinks = pageData.keyActionLinks || [];
   if (keyLinks.length > 0) {
     const chips = document.createElement('div');
@@ -519,16 +824,24 @@ function renderNavPanel(silent = false) {
       chip.className = 'text-xs px-3 py-1.5 rounded-full border border-[#333333] text-slate-400 bg-[#2a2a2a] hover:bg-violet-600 hover:text-white hover:border-violet-600 transition-colors cursor-pointer';
       chip.textContent = link.text.slice(0, 40);
       chip.setAttribute('aria-label', `Key action: ${link.text}`);
-      chip.addEventListener('click', () => { jumpToXPath(link.xpath); speak('Jumping to ' + link.text); });
+      chip.addEventListener('click', () => {
+        if (link.id) {
+          chrome.runtime.sendMessage({ target: 'content', type: 'ACTIVATE_ELEMENT', id: link.id, text: link.text });
+          if (_ttsEnabled) speak('Opening ' + link.text);
+          return;
+        }
+        jumpToXPath(link.xpath);
+        if (_ttsEnabled) speak('Jumping to ' + link.text);
+      });
       chips.appendChild(chip);
     });
-    navContent.appendChild(chips);
+    details.appendChild(chips);
   } else {
-    navContent.appendChild(emptyNote('No key action links found on this page.'));
+    details.appendChild(emptyNote('No key action links found on this page.'));
   }
 
   // ── Section 2: Forms ─────────────────────────────────────────────────────
-  navContent.appendChild(makeSection('Forms'));
+  details.appendChild(makeSection('Forms'));
   const forms = pageData.forms || [];
   if (forms.length > 0) {
     forms.forEach(form => {
@@ -558,14 +871,14 @@ function renderNavPanel(silent = false) {
         wrap.appendChild(sub);
       }
 
-      navContent.appendChild(wrap);
+      details.appendChild(wrap);
     });
   } else {
-    navContent.appendChild(emptyNote('No forms found on this page.'));
+    details.appendChild(emptyNote('No forms found on this page.'));
   }
 
   // ── Section 3: Contact ───────────────────────────────────────────────────
-  navContent.appendChild(makeSection('Contact'));
+  details.appendChild(makeSection('Contact'));
   const ci = pageData.contactInfo || { emails: [], phones: [] };
   if (ci.emails.length > 0 || ci.phones.length > 0) {
     const list = document.createElement('div');
@@ -576,14 +889,102 @@ function renderNavPanel(silent = false) {
       item.textContent = val;
       list.appendChild(item);
     });
-    navContent.appendChild(list);
+    details.appendChild(list);
   } else {
-    navContent.appendChild(emptyNote('No contact information found on this page.'));
+    details.appendChild(emptyNote('No contact information found on this page.'));
   }
 
-  // ── Section 4: Page Links ────────────────────────────────────────────────
+  // ── Section 4a: Interactive Elements (grouped by landmark, tiered) ────────
+  {
+    const LANDMARK_ORDER = ['navigation', 'main', 'complementary', 'banner', 'contentinfo', null];
+    const LANDMARK_LABELS = {
+      navigation: 'Navigation',
+      main: 'Main Content',
+      complementary: 'Sidebar',
+      banner: 'Page Header',
+      contentinfo: 'Page Footer',
+      null: 'Other'
+    };
+
+    function makeNavChip(item) {
+      const btn = document.createElement('button');
+      btn.className = 'nav-chip text-xs px-3 py-1.5 rounded-full border border-[#333333] text-slate-300 bg-[#2a2a2a] hover:bg-violet-600 hover:text-white hover:border-violet-600 transition-colors cursor-pointer';
+      btn.textContent = item.text.length > 50 ? item.text.slice(0, 50) + '\u2026' : item.text;
+      btn.title = item.text;
+      btn.setAttribute('aria-label', item.text);
+      btn.addEventListener('click', () => {
+        chrome.runtime.sendMessage({ target: 'content', type: 'ACTIVATE_ELEMENT', id: item.id, text: item.text });
+        announce(`Opening ${item.text}`);
+      });
+      return btn;
+    }
+
+    const lmGrouped = {};
+    for (const lm of LANDMARK_ORDER) lmGrouped[lm] = [];
+    for (const item of (pageData.interactiveElements || [])) {
+      const lm = LANDMARK_ORDER.includes(item.landmark) ? item.landmark : null;
+      lmGrouped[lm].push(item);
+    }
+
+    let anyRendered = false;
+    for (const lm of LANDMARK_ORDER) {
+      const items = lmGrouped[lm];
+      const primary = items.filter(i => i.tier === 'primary');
+      const secondary = items.filter(i => i.tier !== 'primary');
+      if (primary.length === 0 && secondary.length === 0) continue;
+      anyRendered = true;
+
+      const section = document.createElement('div');
+      section.className = 'mb-4';
+
+      const hdr = document.createElement('div');
+      hdr.className = 'text-[10px] uppercase tracking-widest text-slate-500 mb-1.5 px-1';
+      hdr.textContent = `${LANDMARK_LABELS[lm]} (${primary.length})`;
+      hdr.setAttribute('role', 'heading');
+      hdr.setAttribute('aria-level', '3');
+      section.appendChild(hdr);
+
+      const chipWrap = document.createElement('div');
+      chipWrap.className = 'flex flex-wrap gap-1.5';
+      for (const item of primary) chipWrap.appendChild(makeNavChip(item));
+
+      if (secondary.length > 0) {
+        const secondaryWrap = document.createElement('div');
+        secondaryWrap.className = 'flex flex-wrap gap-1.5 mt-1';
+        secondaryWrap.hidden = true;
+        for (const item of secondary) secondaryWrap.appendChild(makeNavChip(item));
+
+        const total = primary.length + secondary.length;
+        const toggle = document.createElement('button');
+        toggle.className = 'show-all-toggle';
+        toggle.dataset.expanded = 'false';
+        toggle.textContent = `Show all (${total})`;
+        toggle.addEventListener('click', () => {
+          const expanded = toggle.dataset.expanded === 'true';
+          toggle.dataset.expanded = String(!expanded);
+          toggle.textContent = expanded ? `Show all (${total})` : 'Show less';
+          secondaryWrap.hidden = expanded;
+        });
+
+        chipWrap.appendChild(toggle);
+        section.appendChild(chipWrap);
+        section.appendChild(secondaryWrap);
+      } else {
+        section.appendChild(chipWrap);
+      }
+
+      details.appendChild(section);
+    }
+
+    if (!anyRendered) {
+      details.appendChild(makeSection('Interactive Elements'));
+      details.appendChild(emptyNote('No interactive elements found on this page.'));
+    }
+  }
+
+  // ── Section 4b: Content Links ────────────────────────────────────────────
   const contentLinks = pageData.mainContentLinks || pageData.links || [];
-  navContent.appendChild(makeSection(`Page Links (${contentLinks.length})`));
+  details.appendChild(makeSection(`Content Links (${contentLinks.length})`));
   if (contentLinks.length > 0) {
     const list = document.createElement('div');
     list.className = 'flex flex-col gap-1';
@@ -599,22 +1000,22 @@ function renderNavPanel(silent = false) {
           showLinkOptions(link.href, link.text);
         } else if (isSamePageAnchor(link.href)) {
           jumpToXPath(link.xpath);
-          speak('Jumping to section: ' + link.text);
+          if (_ttsEnabled) speak('Jumping to section: ' + link.text);
         } else {
           jumpToXPath(link.xpath);
-          speak('Jumping to: ' + link.text);
+          if (_ttsEnabled) speak('Jumping to: ' + link.text);
         }
       });
       item.addEventListener('keydown', e => { if (e.key === 'Enter') item.click(); });
       list.appendChild(item);
     });
-    navContent.appendChild(list);
+    details.appendChild(list);
   } else {
-    navContent.appendChild(emptyNote('No content links found on this page.'));
+    details.appendChild(emptyNote('No content links found on this page.'));
   }
 
   // ── Section 5: Landmarks & Headings ──────────────────────────────────────
-  navContent.appendChild(makeSection('Landmarks'));
+  details.appendChild(makeSection('Landmarks'));
   if (pageData.landmarks.length > 0) {
     const chips = document.createElement('div');
     chips.className = 'flex flex-wrap gap-1.5';
@@ -623,16 +1024,16 @@ function renderNavPanel(silent = false) {
       chip.className = 'text-xs px-3 py-1.5 rounded-full border border-teal-900 text-teal-300 bg-teal-950 hover:bg-teal-600 hover:text-white hover:border-teal-600 transition-colors cursor-pointer';
       chip.textContent = lm.label || lm.role;
       chip.setAttribute('aria-label', `Jump to ${lm.role}: ${lm.label}`);
-      chip.addEventListener('click', () => { jumpToXPath(lm.xpath); speak('Jumping to ' + lm.label); });
+      chip.addEventListener('click', () => { jumpToXPath(lm.xpath); if (_ttsEnabled) speak('Jumping to ' + lm.label); });
       chips.appendChild(chip);
     });
-    navContent.appendChild(chips);
+    details.appendChild(chips);
   } else {
-    navContent.appendChild(emptyNote('No landmarks found on this page.'));
+    details.appendChild(emptyNote('No landmarks found on this page.'));
   }
 
   if (pageData.headings.length > 0) {
-    navContent.appendChild(makeSection('Headings'));
+    details.appendChild(makeSection('Headings'));
     const chips = document.createElement('div');
     chips.className = 'flex flex-wrap gap-1.5';
     pageData.headings.slice(0, 12).forEach(h => {
@@ -640,14 +1041,11 @@ function renderNavPanel(silent = false) {
       chip.className = 'text-xs px-3 py-1.5 rounded-full border border-[#333333] text-slate-400 bg-[#2a2a2a] hover:bg-violet-600 hover:text-white hover:border-violet-600 transition-colors cursor-pointer';
       chip.textContent = `H${h.level} · ${h.text.slice(0, 30)}`;
       chip.setAttribute('aria-label', `Jump to heading: ${h.text}`);
-      chip.addEventListener('click', () => { jumpToXPath(h.xpath); speak('Jumping to ' + h.text); });
+      chip.addEventListener('click', () => { jumpToXPath(h.xpath); if (_ttsEnabled) speak('Jumping to ' + h.text); });
       chips.appendChild(chip);
     });
-    navContent.appendChild(chips);
+    details.appendChild(chips);
   }
-
-  navEmpty.style.display = 'none';
-  navContent.style.display = 'block';
 }
 
 // ── Shared helpers ────────────────────────────────────────────────────────────
@@ -735,7 +1133,7 @@ function cancelLinkPreview(silent = false) {
   if (_previewKeyListener) { _previewKeyListener(); _previewKeyListener = null; }
   const el = document.getElementById('link-preview-options');
   if (el) el.remove();
-  if (!silent) speak('Cancelled.');
+  if (!silent && _ttsEnabled) speak('Cancelled.');
 }
 
 function showLinkOptions(href, linkText) {
@@ -743,10 +1141,10 @@ function showLinkOptions(href, linkText) {
   _previewPending = { url: href, linkText };
 
   // Switch to Q&A tab so buttons appear in the chat log
-  const qaTab = [...tabs].find(t => t.dataset.panel === 'chat');
+  const qaTab = [...tabs].find(t => t.dataset.panel === 'qa');
   qaTab?.click();
 
-  speak(`Link: ${linkText}. Press 1 for quick summary, press 2 to go there, or Escape to cancel.`);
+  if (_ttsEnabled) speak(`Link: ${linkText}. Press 1 for quick summary, press 2 to go there, or Escape to cancel.`);
 
   const wrapper = document.createElement('div');
   wrapper.id = 'link-preview-options';
@@ -774,7 +1172,7 @@ async function executeLinkPreview(choice) {
   cancelLinkPreview(true);
 
   if (choice === 'go') {
-    speak('Navigating to ' + linkText);
+    if (_ttsEnabled) speak('Navigating to ' + linkText);
     chrome.tabs.query({ active: true, currentWindow: true }, (activeTabs) => {
       if (activeTabs[0]?.id) chrome.tabs.update(activeTabs[0].id, { url });
     });
@@ -782,7 +1180,7 @@ async function executeLinkPreview(choice) {
   }
 
   // choice === 'summary'
-  speak('Fetching summary. Please wait.');
+  if (_ttsEnabled) speak('Fetching summary. Please wait.');
   const typing = appendTyping();
 
   chrome.runtime.sendMessage({ type: 'FETCH_PREVIEW', url }, async (resp) => {
@@ -790,12 +1188,12 @@ async function executeLinkPreview(choice) {
     if (chrome.runtime.lastError || !resp?.ok || !resp.data) {
       const msg = 'Could not fetch a summary for that link.';
       appendMsg('assistant', msg);
-      speak(msg);
+      if (_ttsEnabled) speak(msg);
       return;
     }
     const summary = await generateLinkPreview(resp.data);
     appendMsg('assistant', summary);
-    speak(summary, { interrupt: true });
+    if (_ttsEnabled) speak(summary, { interrupt: true });
   });
 }
 
@@ -804,7 +1202,7 @@ async function executeLinkPreview(choice) {
 /**
  * Save current UI state for a tab to chrome.storage.session.
  * @param {number|null} tabId
- * @param {{ pageData: object, chatHistory: object[], outline: string }} data
+ * @param {{ pageData: object, chatHistory: object[], outlineLines: string[], gistLine: string }} data
  */
 function saveTabState(tabId, data) {
   if (!tabId) return;
@@ -815,16 +1213,16 @@ function saveTabState(tabId, data) {
 
 // ── Tab state restore / clear helpers ─────────────────────────────────────────
 
-/** Restore the outline panel from a saved innerHTML snapshot. */
-function restoreOutline(outlineHtml) {
-  if (!outlineHtml) return;
-  outlineContent.innerHTML = outlineHtml;
-  outlineEmpty.style.display = 'none';
-  outlineContent.style.display = 'flex';
-  // Re-attach click handlers are lost on innerHTML restore; nav jump buttons
-  // are non-critical for the restore case — user can re-analyze if needed.
-  btnAnalyze.textContent = 'Re-analyze';
-  btnAnalyzeNav && (btnAnalyzeNav.textContent = 'Re-analyze');
+/** Restore the outline panel by rebuilding DOM from saved data (with fresh event listeners). */
+function restoreOutline(saved) {
+  const gistLine = saved?.gistLine ?? '';
+  const outlineLines = saved?.outlineLines ?? [];
+  const headings = saved?.pageData?.headings ?? [];
+  if (!gistLine && !outlineLines.length && !headings.length) return;
+  _lastGistLine = gistLine;
+  _lastOutlineLines = outlineLines;
+  buildOutlineDOM(gistLine,outlineLines,headings);
+  _lastRenderedSignature = getPageSignature(saved?.pageData ?? null);
 }
 
 /** Re-render chat bubbles from a saved history array. */
@@ -836,17 +1234,89 @@ function restoreChatHistory(history) {
 
 /** Reset the outline panel to its empty state. */
 function clearOutline() {
-  outlineContent.innerHTML = '';
-  outlineContent.style.display = 'none';
-  outlineEmpty.style.display = '';
-  btnAnalyze.textContent = 'Analyze page';
-  btnAnalyzeNav && (btnAnalyzeNav.textContent = 'Analyze page');
+  _lastRenderedSignature = null;
+  pageMapContent.innerHTML = '';
+  pageMapContent.style.display = 'none';
+  pageMapEmpty.style.display = '';
 }
 
 /** Clear the chat log and reset the navigate panel. */
 function clearChat() {
   chatLog.innerHTML = '';
-  navContent.innerHTML = '';
-  navContent.style.display = 'none';
-  navEmpty.style.display = '';
+}
+
+function clearAnalysisTimeout() {
+  if (_analysisTimeout) {
+    clearTimeout(_analysisTimeout);
+    _analysisTimeout = null;
+  }
+}
+
+function getPageSignature(data) {
+  if (!data?.url) return null;
+  const headingSig = (data.headings || []).slice(0, 3).map(h => h.text).join('|');
+  const actionSig = (data.keyActionLinks || []).slice(0, 3).map(a => a.text).join('|');
+  return `${data.url}::${headingSig}::${actionSig}`;
+}
+
+function setAnalysisMessage(text) {
+  const p = pageMapEmpty?.querySelector('p');
+  if (p) p.textContent = text;
+}
+
+async function handlePageUpdated(nextPageData, { fromCache = false, shouldSpeak = true, forceReplace = false } = {}) {
+  if (!nextPageData) return;
+
+  const signature = getPageSignature(nextPageData);
+  if (signature && signature === _lastRenderedSignature) return;
+
+  if (forceReplace || !pageData || fromCache || pageData.url !== nextPageData.url) {
+    clearOutline();
+    pageData = nextPageData;
+    window.currentPageData = pageData;
+    _lastRenderedSignature = signature;
+    await renderOutline({ shouldSpeak });
+    renderNavPanel(true);
+    return;
+  }
+
+  _pendingPageData = nextPageData;
+  showStaleBanner(() => {
+    pageData = _pendingPageData;
+    _pendingPageData = null;
+    window.currentPageData = pageData;
+    _lastRenderedSignature = getPageSignature(pageData);
+    renderOutline({ shouldSpeak });
+    renderNavPanel(true);
+    announce('Page refreshed.');
+  });
+}
+
+function requestCurrentPageAnalysis({ silent = false } = {}) {
+  clearAnalysisTimeout();
+  if (!silent) setAnalysisMessage('Analyzing the current page…');
+
+  _analysisTimeout = setTimeout(async () => {
+    _analysisTimeout = null;
+    const extracted = await extractFromPage();
+    if (extracted) {
+      handlePageUpdated(extracted, { shouldSpeak: true, forceReplace: true });
+      return;
+    }
+    setAnalysisMessage('Could not read this page. Try refreshing and reopening the panel.');
+  }, ANALYSIS_TIMEOUT_MS);
+
+  chrome.runtime.sendMessage({ type: 'REQUEST_CURRENT_PAGE' }, async (resp) => {
+    if (chrome.runtime.lastError) return;
+    if (resp?.tabId) currentTabId = resp.tabId;
+    if (resp?.pageData) {
+      const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
+      if (!activeTab || resp.pageData.url !== activeTab.url) return; // URL mismatch — let timeout do fresh extraction
+      clearAnalysisTimeout();
+      await handlePageUpdated(resp.pageData, { fromCache: !!resp.fromCache, shouldSpeak: true, forceReplace: true });
+    } else if (resp?.ok === false) {
+      clearAnalysisTimeout();
+      setAnalysisMessage('Could not read this page. Try refreshing and reopening the panel.');
+    }
+  });
 }

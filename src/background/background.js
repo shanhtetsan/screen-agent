@@ -10,26 +10,145 @@ chrome.action.onClicked.addListener((tab) => {
 });
 
 // Broadcast tab switches to the Side Panel so it can restore or clear state
-initTabListeners((tabId, wasAnalyzedBefore) => {
-  // sendMessage may fail if the Side Panel is not open — silence the error
-  chrome.runtime.sendMessage({ type: 'TAB_SWITCHED', tabId, wasAnalyzedBefore }, () => {
-    void chrome.runtime.lastError;
+
+
+// ── Extraction cache ──────────────────────────────────────────────────────────
+// tabId → { url, pageData, timestamp }
+const extractionCache = new Map();
+
+function isExtractableUrl(url) {
+  return url &&
+    !url.startsWith('chrome://') &&
+    !url.startsWith('chrome-extension://') &&
+    !url.startsWith('about:');
+}
+
+/**
+ * Unified analysis trigger.
+ * Injects content script if needed, extracts with retry, broadcasts PAGE_UPDATED.
+ * Replaces the old triggerExtraction so every code path is consistent.
+ */
+async function analyzeTab(tabId, reason) {
+  try {
+    const tab = await chrome.tabs.get(tabId);
+    if (!isExtractableUrl(tab.url)) return null;
+
+    const cached = extractionCache.get(tabId);
+    const wasAnalyzedBefore = !!(cached?.url === tab.url);
+
+    // Tab activated with same URL → serve cache, no re-extraction needed
+    if (reason === 'tab_activated' && cached?.url === tab.url) {
+      chrome.runtime.sendMessage({
+        type: 'PAGE_UPDATED', tabId, pageData: cached.pageData, fromCache: true, wasAnalyzedBefore : true
+      }).catch(() => {});
+      return cached.pageData;
+    }
+
+    // Debounce: skip if extracted same tab+url within 3 s
+    if (cached?.url === tab.url && Date.now() - cached.timestamp < 3000) {
+      chrome.runtime.sendMessage({
+        type: 'PAGE_UPDATED', tabId, pageData: cached.pageData, fromCache: true
+      }).catch(() => {});
+      return cached.pageData;
+    }
+
+    // Step 1: Ensure content script is injected.
+    // This handles tabs that were already loaded before the extension was installed
+    // or before the service worker restarted.
+    try {
+      await chrome.scripting.executeScript({ target: { tabId }, files: ['content.js'] });
+    } catch (e) { /* already injected or a restricted page — ignore */ }
+
+    // Step 2: Wait briefly for the content script to settle
+    await new Promise(r => setTimeout(r, 300));
+
+    // Step 3: Extract page data with up to 3 retry attempts
+    let pageData = null;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        const response = await new Promise((resolve, reject) => {
+          chrome.tabs.sendMessage(tabId, { type: 'EXTRACT_PAGE' }, resp => {
+            if (chrome.runtime.lastError) reject(new Error(chrome.runtime.lastError.message));
+            else resolve(resp);
+          });
+        });
+        if (response?.data) { pageData = response.data; break; }
+      } catch (e) {
+        await new Promise(r => setTimeout(r, 400));
+      }
+    }
+
+    if (!pageData) {
+      chrome.runtime.sendMessage({
+        type: 'ANALYSIS_FAILED', tabId, reason: 'extraction_failed'
+      }).catch(() => {});
+      return null;
+    }
+
+    extractionCache.set(tabId, { url: tab.url, pageData, timestamp: Date.now() });
+    chrome.runtime.sendMessage({
+      type: 'PAGE_UPDATED', tabId, pageData, url: tab.url, reason
+    }).catch(() => {});
+    return pageData;
+  } catch (e) { /* tab closed or inaccessible */ }
+  return null;
+}
+
+// Full page loads
+chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
+  if (changeInfo.status === 'complete') analyzeTab(tabId, 'page_loaded');
+});
+
+// SPA navigations (pushState / replaceState) — only re-analyse the active tab
+chrome.webNavigation.onHistoryStateUpdated.addListener(({ tabId, frameId }) => {
+  if (frameId !== 0) return;
+  chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
+    if (tabs[0]?.id === tabId) analyzeTab(tabId, 'spa_navigation');
   });
 });
 
-chrome.runtime.onInstalled.addListener(async (details) => {
-  // Only trigger on a fresh install, not on extension updates or browser restarts
-  if (details.reason !== 'install') return;
-
-  // Guard against reinstalls where storage was not cleared
-  const { onboardingComplete } = await chrome.storage.local.get('onboardingComplete');
-  if (onboardingComplete) return;
-
-  chrome.tabs.create({ url: chrome.runtime.getURL('pages/first-run.html'), active: true });
+// Tab switches — serve cache if URL unchanged, else re-extract
+chrome.tabs.onActivated.addListener(({ tabId }) => {
+  analyzeTab(tabId, 'tab_activated');
 });
 
-// Relay messages from popup → active tab content script
+// Clear cache when tab is closed
+chrome.tabs.onRemoved.addListener(tabId => extractionCache.delete(tabId));
+
+chrome.runtime.onInstalled.addListener(async (details) => {
+  if (details.reason !== 'install') return;
+  // Open the side panel on the active tab so the inline setup flow runs there
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  if (tab?.windowId) chrome.sidePanel.open({ windowId: tab.windowId });
+});
+
+// Relay messages from the side panel → active tab content script; handle side-panel requests
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  if (msg.type === 'REQUEST_CURRENT_PAGE') {
+    chrome.tabs.query({ active: true, currentWindow: true }, async (tabs) => {
+      if (!tabs[0]?.id) {
+        sendResponse({ ok: false, pageData: null, error: 'No active tab' });
+        return;
+      }
+      const pageData = await analyzeTab(tabs[0].id, 'panel_opened');
+      sendResponse({
+        ok: !!pageData,
+        pending: false,
+        tabId: tabs[0].id,
+        pageData: pageData ?? null,
+        shouldAnnounce: true
+      });
+    });
+    return true;
+  }
+
+  if (msg.type === 'CONTENT_MUTATED' && sender.tab) {
+    chrome.runtime.sendMessage({
+      type: 'PAGE_STALE', tabId: sender.tab.id, url: msg.url
+    }).catch(() => {});
+    return;
+  }
+
   if (msg.target === 'content') {
     chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
       if (!tabs[0]?.id) { sendResponse({ ok: false, error: 'No active tab' }); return; }

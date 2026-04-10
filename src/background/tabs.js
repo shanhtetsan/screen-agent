@@ -12,7 +12,8 @@ const KEY = (tabId) => `tab_${tabId}`;
 export function initTabListeners(onTabSwitch) {
   // User switches to a different tab
   chrome.tabs.onActivated.addListener(async ({ tabId }) => {
-    const wasAnalyzedBefore = !!(await getTabState(tabId));
+    const tab = await chrome.tabs.get(tabId).catch(() => null);
+    const wasAnalyzedBefore = await wasAnalyzedForUrl(tabId, tab?.url);
     onTabSwitch(tabId, wasAnalyzedBefore);
   });
 
@@ -22,7 +23,7 @@ export function initTabListeners(onTabSwitch) {
     // Only fire for the currently active tab
     const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
     if (activeTab?.id !== tabId) return;
-    const wasAnalyzedBefore = !!(await getTabState(tabId));
+    const wasAnalyzedBefore = await wasAnalyzedForUrl(tabId, tab?.url);
     onTabSwitch(tabId, wasAnalyzedBefore);
   });
 
@@ -45,10 +46,17 @@ export async function getTabState(tabId) {
   });
 }
 
+async function wasAnalyzedForUrl(tabId, url) {
+  if (!url) return false;
+  const saved = await getTabState(tabId);
+  const savedUrl = saved?.url || saved?.pageData?.url || null;
+  return !!savedUrl && savedUrl === url;
+}
+
 /**
  * Persist page data for a tab.
  * @param {number} tabId
- * @param {object} data  — { pageData, chatHistory, outline, analyzedAt }
+ * @param {object} data  — { url, pageData, chatHistory, outline, analyzedAt }
  */
 export async function setTabState(tabId, data) {
   return new Promise((resolve) => {
