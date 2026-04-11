@@ -1,8 +1,6 @@
 // content.js — injected into every page
 // Extracts page structure: headings, landmarks, links, visible text segments
 
-import { send } from "node:process";
-
 (function () {
   // Prevent double-injection
   if (window.__screenAgentInjected) return;
@@ -349,8 +347,10 @@ import { send } from "node:process";
         'skip to content', 'skip to main content', 'skip navigation', 'privacy', 'terms',
         'cookie preferences', 'cookie settings', 'close', 'dismiss', 'more', 'menu'
       ]);
+      if (/^Actions for /i.test(text)) return true;
       if (exactNoise.has(lower)) return true;
       if (/^return to /i.test(text) || /^back to /i.test(text)) return true;
+      if (/is pinned\./i.test(text) || /^pin$/i.test(text) || /^unpin/i.test(text)) return true;
       if (lower.length <= 1) return true;
       return false;
     }
@@ -421,7 +421,7 @@ import { send } from "node:process";
           isInteractive = true;
         } else if (tag === 'input' && (el.type === 'button' || el.type === 'submit')) {
           isInteractive = true;
-        } else if (isCustomEl && (el.getAttribute('text') || INTERACTIVE_ROLES.has(role))) {
+        } else if (isCustomEl && (el.getAttribute('text') || el.getAttribute('href') || INTERACTIVE_ROLES.has(role))) {
           isInteractive = true;
         } else if (el.hasAttribute('onclick')) {
           isInteractive = true;
@@ -590,26 +590,26 @@ import { send } from "node:process";
    */
 
   function extractBrightspaceCourseName() {
-  // document.title is usually "Course Name - D2L" or "Page - Course Name - Brightspace"
-  const parts = document.title.split(/\s*[-–|]\s*/);
-  // Course name is usually the longest segment that isn't "Brightspace" or "D2L"
-  const skip = new Set(["brightspace", "d2l", "d2l brightspace", "home"]);
-  const candidate = parts
-    .map(p => p.trim())
-    .filter(p => p.length > 3 && !skip.has(p.toLowerCase()))
-    .sort((a, b) => b.length - a.length)[0];
-  if (candidate) return candidate;
+    // document.title is usually "Course Name - D2L" or "Page - Course Name - Brightspace"
+    const parts = document.title.split(/\s*[-–|]\s*/);
+    // Course name is usually the longest segment that isn't "Brightspace" or "D2L"
+    const skip = new Set(["brightspace", "d2l", "d2l brightspace", "home"]);
+    const candidate = parts
+      .map(p => p.trim())
+      .filter(p => p.length > 3 && !skip.has(p.toLowerCase()))
+      .sort((a, b) => b.length - a.length)[0];
+    if (candidate) return candidate;
 
-  // Fallback: d2l-breadcrumb shadow DOM
-  for (const el of walkAll(document.body)) {
-    const tag = el.tagName?.toLowerCase();
-    if (tag === "d2l-breadcrumb-item" || tag === "d2l-navigation-link") {
-      const text = (el.getAttribute("text") || el.getAttribute("aria-label") || el.textContent || "").trim();
-      if (text && text.length > 3 && !skip.has(text.toLowerCase())) return text;
+    // Fallback: d2l-breadcrumb shadow DOM
+    for (const el of walkAll(document.body)) {
+      const tag = el.tagName?.toLowerCase();
+      if (tag === "d2l-breadcrumb-item" || tag === "d2l-navigation-link") {
+        const text = (el.getAttribute("text") || el.getAttribute("aria-label") || el.textContent || "").trim();
+        if (text && text.length > 3 && !skip.has(text.toLowerCase())) return text;
+      }
     }
+    return null;
   }
-  return null;
-}
 
   function extractPageStructure() {
     const doc = document;
@@ -742,33 +742,33 @@ import { send } from "node:process";
       });
     }
 
-   const deduped = segments.filter((s, i) =>
-  !segments.some((other, j) => j !== i && other.text.includes(s.text))
-);
+    const deduped = segments.filter((s, i) =>
+      !segments.some((other, j) => j !== i && other.text.includes(s.text))
+    );
 
     const allMenuLinks = menuLinks;
 
-return {
-  title: doc.title,
-  courseName: getSiteProfile() === 'brightspace' ? extractBrightspaceCourseName() : null,
-  url: location.href,
-  gistText,
-  headings,
-  landmarks,
-  links,
-  forms,
-  contactInfo,
-  infoCards,
-  keyActionLinks,
-  menuLinks: allMenuLinks,
-  navSections: extractNavStructure(),
-  interactiveElements: extractInteractiveElements(),
-  mainContentLinks,
-  segments: deduped,
-  shadowNavLinks: shadowContent.shadowNavLinks,
-  shadowButtons: shadowContent.shadowButtons,
-  shadowContactText: shadowContent.shadowContactText,
-};
+    return {
+      title: doc.title,
+      courseName: getSiteProfile() === 'brightspace' ? extractBrightspaceCourseName() : null,
+      url: location.href,
+      gistText,
+      headings,
+      landmarks,
+      links,
+      forms,
+      contactInfo,
+      infoCards,
+      keyActionLinks,
+      menuLinks: allMenuLinks,
+      navSections: extractNavStructure(),
+      interactiveElements: extractInteractiveElements(),
+      mainContentLinks,
+      segments: deduped,
+      shadowNavLinks: shadowContent.shadowNavLinks,
+      shadowButtons: shadowContent.shadowButtons,
+      shadowContactText: shadowContent.shadowContactText,
+    };
   }
 
   function extractMainContentLinks(contentRoot) {
@@ -784,14 +784,83 @@ return {
         !Array.from(chromeEls).some(c => c.contains(el))
       );
     }
+
+    // Convert light DOM links to plain objects early so the shadow pass
+    // can append plain objects of the same shape without touching the DOM again.
+    const lightLinks = linkEls.map(el => ({
+      text: normalizeText(el.getAttribute('aria-label') || el.innerText || ''),
+      href: el.href,
+      rawHref: el.getAttribute('href') || '',
+      xpath: getXPath(el),
+    }));
+
+    // Shadow DOM pierce pass (Brightspace only).
+    // Two kinds of elements are captured:
+    //   1. <a> elements inside shadow roots — common case.
+    //   2. Custom elements (tag contains '-') with an href attribute —
+    //      covers d2l-card[href="…"] and similar components where the
+    //      link IS the custom element, not an inner <a>.
+    // Text resolution: for shadow <a> elements whose innerText is empty
+    // (course title lives in slotted light-DOM, not the shadow subtree),
+    // fall back to the shadow HOST element's aria-label / text attr /
+    // innerText, which Chrome's innerText DOES include slot content for.
+    const shadowLinks = [];
+    if (getSiteProfile() === 'brightspace') {
+      const lightHrefs = new Set(linkEls.map(el => el.href).filter(Boolean));
+      const root = contentRoot || document.body;
+
+      for (const el of walkAll(root)) {
+        const tag = el.tagName;
+        const rawHref = el.getAttribute('href');
+        if (!rawHref) continue;
+
+        const isAnchor = tag === 'A';
+        const isCustomEl = tag.includes('-');
+        if (!isAnchor && !isCustomEl) continue;
+
+        // <a> must be inside a shadow root (light DOM already captured above)
+        if (isAnchor && !(el.getRootNode() instanceof ShadowRoot)) continue;
+
+        // Validate and resolve URL
+        let resolvedHref;
+        try {
+          const u = new URL(rawHref, window.location.href);
+          if (u.protocol !== 'http:' && u.protocol !== 'https:') continue;
+          resolvedHref = u.href;
+        } catch { continue; }
+
+        if (lightHrefs.has(resolvedHref)) continue;
+
+        // Resolve accessible text.
+        // Priority: aria-label attr → text attr → innerText (includes shadow+slot).
+        // For shadow <a> specifically: if all three are empty the title is in the
+        // slotted content of the host — read it off the host element instead.
+        let text = normalizeText(
+          el.getAttribute('aria-label') ||
+          el.getAttribute('text') ||
+          el.getAttribute('label') ||
+          el.innerText || ''
+        );
+        if (!text && isAnchor) {
+          const host = el.getRootNode()?.host;
+          if (host) {
+            text = normalizeText(
+              host.getAttribute('aria-label') ||
+              host.getAttribute('text') ||
+              host.getAttribute('label') ||
+              host.innerText || ''
+            );
+          }
+        }
+        if (!text || text.length <= 1) continue;
+
+        shadowLinks.push({ text, href: resolvedHref, rawHref, xpath: null });
+        lightHrefs.add(resolvedHref); // prevent duplicate shadow entries
+      }
+    }
+
     const seenHrefs = new Set();
-    return linkEls
-      .map(el => ({
-        text: normalizeText(el.getAttribute('aria-label') || el.innerText || ''),
-        href: el.href,
-        rawHref: el.getAttribute('href') || '',
-        xpath: getXPath(el),
-      }))
+    return [...lightLinks, ...shadowLinks]
       .filter(l => {
         if (l.text.length <= 1) return false;
         if (GENERIC.has(l.text.toLowerCase())) return false;
@@ -890,27 +959,36 @@ return {
     });
   }
 
-  
+  function extractContactInfo(extraText = "") {
+    const emailRe = /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g;
+    const phoneRe = /(\+?1[\s.-]?)?\(?\d{3}\)?[\s.-]\d{3}[\s.-]\d{4}/g;
 
- function extractContactInfo(extraText = "") {
-  const emailRe = /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g;
-  const phoneRe = /(\+?1?\s?)?(\(?\d{3}\)?[\s.-]?\d{3}[\s.-]?\d{4})/g;
+    let visibleText = (document.body.innerText || '') + ' ' + extraText;
 
-  // Collect text from ALL nodes including shadow DOM
-  let fullText = document.body.innerText || "";
-  for (const el of walkAll(document.body)) {
-    const t = el.textContent || "";
-    if (t.length < 500) fullText += " " + t; // avoid dumping huge nodes
+    // Use walkAll to pierce shadow DOM and find profile/bio elements
+    for (const el of walkAll(document.body)) {
+      const cls = el.className || '';
+      if (typeof cls !== 'string') continue;
+      if (
+        cls.includes('profile') ||
+        cls.includes('bio') ||
+        cls.includes('instructor') ||
+        cls.includes('contact') ||
+        cls.includes('about-me')
+      ) {
+        visibleText += ' ' + (el.textContent || '');
+      }
+    }
+
+    const emails = [...new Set(visibleText.match(emailRe) || [])];
+    const phones = [...new Set(
+      (visibleText.match(phoneRe) || [])
+        .map(p => p.trim())
+        .filter(p => /[\s.\-()+]/.test(p))
+    )];
+
+    return { emails, phones };
   }
-  fullText += " " + extraText;
-
-  return {
-    emails: [...new Set(fullText.match(emailRe) || [])],
-    phones: [...new Set(
-      (fullText.match(phoneRe) || []).map(p => p.trim()).filter(p => p.length >= 10)
-    )]
-  };
-}
 
   function extractInfoCards(root = document.body) {
     const cards = [];
@@ -1103,35 +1181,34 @@ return {
       }
 
       // No usable href — dispatch a real MouseEvent
-      if (typeof el.click === 'function'){
+      if (typeof el.click === 'function') {
         el.click();
-      } else{
+      } else {
         el.dispatchEvent(new MouseEvent('click', {
-        bubbles: true,
-        cancelable: true,
-        view: window,
-        button: 0
-      }));
+          bubbles: true,
+          cancelable: true,
+          view: window,
+          button: 0
+        }));
       }
       sendResponse({ success: true, method: 'click' });
       return true;
-    } else if (msg.type === 'WRITE_LIVE_REGION'){
+    } else if (msg.type === 'WRITE_LIVE_REGION') {
       const region = document.getElementById('screen-agent-live');
-      if(region){
+      if (region) {
         region.textContent = ' ';
         setTimeout(() => {
           region.textContent = msg.text;
-        }, 50);
+        }, 100);
         sendResponse({ ok: true });
       }
-    } else if (msg.type === 'ACTIVATE_VOICE'){
+    } else if (msg.type === 'ACTIVATE_VOICE') {
       chrome.runtime.sendMessage({type: 'ACTIVATE_VOICE'});
       sendResponse({ ok: true });
     }
-    
     else if (msg.type === 'PING') {
       sendResponse({ ok: true });
-    } 
+    }
     return true; // keep channel open for async
   });
 
@@ -1167,20 +1244,20 @@ return {
 
   setupMutationObserver();
 
-// -- SR Live Region -----------
+  // -- SR Live Region -----------
 
-function injectLiveRegion() {
-  if(document.getElementById('screen-agent-live')) return;
+  function injectLiveRegion() {
+    if (document.getElementById('screen-agent-live')) return;
 
-  const div = document.createElement('div');
-  div.id = 'screen-agent-live';
-  div.setAttribute('role', 'status');
-  div.setAttribute('aria-live','assertive');
-  div.setAttribute('aria-atomic','true');
-div.style.cssText = 'position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;';
-document.body.appendChild(div);
-}
+    const div = document.createElement('div');
+    div.id = 'screen-agent-live';
+    div.setAttribute('role', 'status');
+    div.setAttribute('aria-live', 'assertive');
+    div.setAttribute('aria-atomic', 'true');
+    div.style.cssText = 'position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;';
+    document.body.appendChild(div);
+  }
 
-injectLiveRegion();
+  injectLiveRegion();
 
 })();

@@ -5,7 +5,6 @@
 import { initEngine, generateOutline, answerQuestion, getEngineStatus, generateLinkPreview } from '../agent/llm.js';
 import { speak, stop as ttsStop, pause as ttsPause, resume as ttsResume, isPaused, isSpeaking, loadPrefs, setRate, announce } from '../core/tts.js';
 import { init as asrInit, startListening, stopListening, isActive as asrIsActive } from '../core/asr.js';
-import { write } from 'node:fs';
 // ── DOM refs ──────────────────────────────────────────────────────────────────
 const $ = id => document.getElementById(id);
 
@@ -28,19 +27,19 @@ const voiceStatus     = $('voice-status');
 const voiceTranscript = $('voice-transcript');
 
 // ── State ─────────────────────────────────────────────────────────────────────
-let pageData    = null;   // extracted page structure
-let chatHistory = [];     // { role, content }[]
-let currentTabId = null;  // active Chrome tab id — set during boot
-let _previewPending = null;    // { url, linkText } when waiting for user choice
-let _previewKeyListener = null; // cleanup fn for keyboard handler
-let _pendingPageData = null;   // PAGE_UPDATED data held until user clicks Refresh
+let pageData    = null;
+let chatHistory = [];
+let currentTabId = null;
+let _previewPending = null;
+let _previewKeyListener = null;
+let _pendingPageData = null;
 let _analysisTimeout = null;
 let _lastRenderedSignature = null;
-let _lastOutlineLines = []; // LLM-parsed outline lines from last render
-let _lastGistLine = '';     // LLM-parsed gist from last render
+let _lastOutlineLines = [];
+let _lastGistLine = '';
 
 let _ttsEnabled = true; 
-let _outlineFromLLM = false; // true only when LLM generated the outline
+let _outlineFromLLM = false;
 
 const ANALYSIS_TIMEOUT_MS = 8000;
 
@@ -54,9 +53,7 @@ function setupTTSControls() {
   const speedSlider = document.getElementById('tts-speed');
   const speedLabel  = document.getElementById('tts-speed-label');
   const btnSRMode  = document.getElementById('btn-sr-mode');
-  let _rateDebounce = null; // prevent TTS restart on every px of slider drag
-
-//helper function
+  let _rateDebounce = null;
 
 function syncPauseBtn() {
   if(isPaused()) {
@@ -78,9 +75,8 @@ function syncPauseBtn() {
   });
 
  btnPause.addEventListener('click', () => {
-  // Nothing active — just reset icon and bail
   if (!isPaused() && !isSpeaking()) {
-    syncPauseBtn(); // snaps icon back to pause state
+    syncPauseBtn();
     return;
   }
 
@@ -102,46 +98,40 @@ function syncPauseBtn() {
     speedLabel.textContent = val.toFixed(1) + '×';
     speedLabel.setAttribute("aria-valuetext",val.toFixed(1) + " times");
 
-    // Debounce rate changes to avoid overwhelming TTS engine
     clearTimeout(_rateDebounce);
     _rateDebounce  = setTimeout(() => {
       setRate(val);
       chrome.storage.local.set({ tts_rate: val });
-    }, 300); // wait 300ms after user stops dragging before applying new rate
+    }, 300);
 
   });
 
-  // Screen reader mode toggle
   btnSRMode.addEventListener('click', () => {
     _ttsEnabled = !_ttsEnabled;
     chrome.storage.local.set({ srMode: !_ttsEnabled });
     
     if (!_ttsEnabled) {
-      // Screen reader mode ON (TTS disabled)
       ttsStop();
       syncPauseBtn();
       btnSRMode.blur();
-      $('normal-panel').setAttribute('inert',''); // hide non-essential UI from screen readers
+      $('panel-content').setAttribute('inert','');
       btnSRMode.classList.add('bg-violet-600', 'text-white', 'border-violet-600');
       btnSRMode.classList.remove('text-slate-400', 'hover:bg-violet-950', 'hover:text-violet-400');
       btnSRMode.setAttribute('aria-label', 'Enable Screen Agent voice');
       setTimeout(() => announce('Screen reader mode on. Screen Agent voice disabled.', 'assertive'), 50);
     } else {
-      // Screen reader mode OFF (TTS enabled)
       syncPauseBtn();
-      $('normal-panel').removeAttribute('inert');
+      $('panel-content').removeAttribute('inert');
       btnSRMode.classList.remove('bg-violet-600', 'text-white', 'border-violet-600');
       btnSRMode.classList.add('text-slate-400', 'hover:bg-violet-950', 'hover:text-violet-400');
       btnSRMode.setAttribute('aria-label', 'Enable screen reader mode');
       announce('Screen Agent voice enabled.', 'assertive');
-
 
       const gist = pageData?.gist || pageData?.title;
       if(gist) setTimeout(() => speak(gist), 2000);
     }
   });
 
-  // Set initial aria-label
   btnSRMode.setAttribute('aria-label', 'Enable screen reader mode');
 
   chrome.storage.local.get('tts_rate', (prefs) => {
@@ -188,9 +178,6 @@ function hideStaleBanner() {
 }
 
 // ── Setup flow ────────────────────────────────────────────────────────────────
-// Ported from the former first-run.js, adapted for inline side-panel display.
-// Uses chrome.tts directly (not the tts.js wrapper) so onEnd callbacks work.
-
 const _setupState = { currentStep: 0, selectedRate: 1.0, ttsRate: 1.0 };
 
 function setupSpeak(text, { rate, onEnd } = {}) {
@@ -218,7 +205,6 @@ async function setupGoToStep(n) {
   });
   _setupState.currentStep = n;
 
-  // Focus the primary button in the new step after layout settles
   setTimeout(() => {
     const step = steps[n];
     const target = step?.querySelector('button:not([hidden]), input[type="radio"]');
@@ -348,7 +334,6 @@ function setupReadyStep() {
     if (seconds <= 0) {
       clearInterval(timer);
       countdownEl.textContent = 'Starting…';
-      // Transition from setup to normal panel
       $('setup-flow').hidden = true;
       initNormalPanel();
     } else {
@@ -370,7 +355,6 @@ function initNormalPanel() {
   setupChatPanel();
   startModelLoad();
 
-  // Load screen reader mode preference
   chrome.storage.local.get('srMode', (result) => {
     if (result.srMode) {
       _ttsEnabled = false;
@@ -402,6 +386,11 @@ function initNormalPanel() {
       handlePageUpdated(msg.pageData, {
         fromCache: !!msg.fromCache,
         shouldSpeak: !msg.fromCache,
+        // content_updated = background.js Tier-2 silent re-analysis triggered
+        // after async components (e.g. d2l-my-courses) finished rendering their
+        // shadow DOM.  Treat as authoritative: replace the panel directly
+        // without showing the stale banner.
+        forceReplace: msg.reason === 'content_updated',
       });
       return;
     }
@@ -417,7 +406,6 @@ function initNormalPanel() {
 
     if (msg.type === 'ANALYSIS_FAILED') {
       clearAnalysisTimeout();
-      // Extraction failed after retries — surface a useful message in the outline empty state
       if (pageMapEmpty) {
         const p = pageMapEmpty.querySelector('p');
         if (p) p.textContent = 'Could not read this page. Try refreshing and reopening the panel.';
@@ -426,13 +414,12 @@ function initNormalPanel() {
     }
 
     if(msg.type === 'ACTIVATE_VOICE') {
-      btnVoice.click(); // reuse existing toggle logic
+      btnVoice.click();
       return;
     }
 
     if (msg.type !== 'TAB_SWITCHED') return;
 
-    // Stop any active voice recording before switching tab state
     if (asrIsActive()) {
       stopListening();
       btnVoice.classList.remove('active', 'bg-red-500', 'text-white', 'border-red-500');
@@ -443,7 +430,6 @@ function initNormalPanel() {
 if (msg.type === 'TAB_SWITCHED') {
   currentTabId = msg.tabId;
 
-  // Always check session storage — extraction cache unreliable after SW restart
   chrome.storage.session.get(`tab_${msg.tabId}`, (result) => {
     const saved = result[`tab_${msg.tabId}`];
 
@@ -551,7 +537,6 @@ function setupTabs() {
       activePanel.classList.remove('hidden');
     });
 
-    // Keyboard: arrow keys to move between tabs
     tab.addEventListener('keydown', e => {
       const allTabs = [...tabs];
       const idx = allTabs.indexOf(e.currentTarget);
@@ -566,13 +551,6 @@ function setupOutlinePanel() {
   // No manual analyze button — auto-analysis via REQUEST_CURRENT_PAGE on open
 }
 
-/**
- * Build the outline DOM from parsed data and attach fresh event listeners.
- * Always call this instead of setting innerHTML directly.
- * @param {string} gistLine
- * @param {string[]} outlineLines  LLM-formatted "- text" lines
- * @param {object[]} headings      pageData.headings for XPath jump matching
- */
 function buildOutlineDOM(gistLine, outlineLines, headings) {
   pageMapContent.innerHTML = '';
 
@@ -616,7 +594,6 @@ function buildOutlineDOM(gistLine, outlineLines, headings) {
 
     pageMapContent.appendChild(tree);
   } else if ((headings || []).length > 0) {
-    // Fallback: use headings directly if LLM produced no outline lines
     const tree = document.createElement('div');
     tree.className = 'flex flex-col gap-1';
     headings.slice(0, 10).forEach(h => {
@@ -642,7 +619,7 @@ async function renderOutline({ shouldSpeak = true } = {}) {
   if (!pageData) return;
 
   const raw = await generateOutline(pageData);
-  _outlineFromLLM = getEngineStatus() === 'ready'; // if outline contains LLM-generated content, we'll want to re-render after model load to get the full outline (otherwise we may have rendered too early with a fallback gist-only outline)
+  _outlineFromLLM = getEngineStatus() === 'ready';
   const lines = raw.split('\n');
   let gistLine = '';
   const outlineLines = [];
@@ -651,9 +628,8 @@ async function renderOutline({ shouldSpeak = true } = {}) {
     if (line.startsWith('GIST:')) gistLine = line.replace('GIST:', '').trim();
     else if (line.trim().startsWith('-')) outlineLines.push(line);
   }
-  pageData.gist = gistLine; // save one-sentence AI summary for TTS
+  pageData.gist = gistLine;
 
-  // Track parsed outline data at module scope for subsequent saves
   _lastGistLine = gistLine;
   _lastOutlineLines = outlineLines;
 
@@ -671,7 +647,7 @@ async function renderOutline({ shouldSpeak = true } = {}) {
 
   if (shouldSpeak) {
     if (_ttsEnabled) {speak(gistLine || pageData?.title || 'Page ready.', { interrupt: true })}
-    else writeLiveRegion(gistLine || pageData?.title || 'Page ready.'); // for screen reader users in TTS-off mode, still announce new gist via live region updates
+    else writeLiveRegion(gistLine || pageData?.title || 'Page ready.');
   }
 }
 
@@ -685,7 +661,6 @@ function setupChatPanel() {
     }
   });
 
-  // Voice input
   asrInit(
     (transcript, isFinal) => {
       chatInput.value = transcript;
@@ -703,7 +678,6 @@ function setupChatPanel() {
       btnVoice.classList.remove('active', 'bg-red-500', 'text-white', 'border-red-500');
       btnVoice.setAttribute('aria-label', 'Start voice input');
       if(error === "not allowed"){
-        // user denied microphone - give actionable instruction
         appendSystemMsg("Microphone access denied. Allow it in Chrome settings and try again.");
         announce('Microphone unavailable.', 'assertive');
       } else if (error && error !== "no-speech"){
@@ -735,7 +709,6 @@ async function sendQuestion() {
 
   chatInput.value = '';
 
-  // Ensure we have page data
   if (!pageData) {
     appendMsg('user', question);
     const typing = appendTyping();
@@ -758,10 +731,6 @@ async function sendQuestion() {
     typing.remove();
     appendMsg('assistant', answer, sourceText, sourceXPath);
 
-    // chatHistory.push({ role: 'assistant', content: answer });
-
-    // testing new
-
     chatHistory.push({ 
       role: 'assistant', 
       content: answer, 
@@ -772,10 +741,9 @@ async function sendQuestion() {
     if (chatHistory.length >= 20) chatHistory = chatHistory.slice(-20);
     if (_ttsEnabled){ speak(answer, { interrupt: true })}
     else {
-      writeLiveRegion(answer); // for screen reader users in TTS-off mode, still announce new answers via live region updates
+      writeLiveRegion(answer);
     };
 
-    // Persist updated chat history for this tab
     saveTabState(currentTabId, {
       url: pageData?.url,
       pageData,
@@ -844,7 +812,6 @@ function renderNavPanel(silent = false) {
   details.className = 'flex flex-col gap-3';
   pageMapContent.appendChild(details);
 
-  // TTS summary
   const actionCount = (pageData.keyActionLinks || []).length;
   const formCount = (pageData.forms || []).length;
   const contactCount = pageData.contactInfo ? pageData.contactInfo.emails.length + pageData.contactInfo.phones.length : 0;
@@ -878,7 +845,6 @@ function renderNavPanel(silent = false) {
     return el;
   }
 
-  // ── Section 1: Key Actions ────────────────────────────────────────────────
   details.appendChild(makeSection('Key Actions'));
   const keyLinks = pageData.keyActionLinks || [];
   if (keyLinks.length > 0) {
@@ -905,7 +871,6 @@ function renderNavPanel(silent = false) {
     details.appendChild(emptyNote('No key action links found on this page.'));
   }
 
-  // ── Section 2: Forms ─────────────────────────────────────────────────────
   details.appendChild(makeSection('Forms'));
   const forms = pageData.forms || [];
   if (forms.length > 0) {
@@ -942,7 +907,6 @@ function renderNavPanel(silent = false) {
     details.appendChild(emptyNote('No forms found on this page.'));
   }
 
-  // ── Section 3: Contact ───────────────────────────────────────────────────
   details.appendChild(makeSection('Contact'));
   const ci = pageData.contactInfo || { emails: [], phones: [] };
   if (ci.emails.length > 0 || ci.phones.length > 0) {
@@ -959,7 +923,6 @@ function renderNavPanel(silent = false) {
     details.appendChild(emptyNote('No contact information found on this page.'));
   }
 
-  // ── Section 4a: Interactive Elements (grouped by landmark, tiered) ────────
   {
     const LANDMARK_ORDER = ['navigation', 'main', 'complementary', 'banner', 'contentinfo', null];
     const LANDMARK_LABELS = {
@@ -1047,7 +1010,6 @@ function renderNavPanel(silent = false) {
     }
   }
 
-  // ── Section 4b: Content Links ────────────────────────────────────────────
   const contentLinks = pageData.mainContentLinks || pageData.links || [];
   details.appendChild(makeSection(`Content Links (${contentLinks.length})`));
   if (contentLinks.length > 0) {
@@ -1079,7 +1041,6 @@ function renderNavPanel(silent = false) {
     details.appendChild(emptyNote('No content links found on this page.'));
   }
 
-  // ── Section 5: Landmarks & Headings ──────────────────────────────────────
   details.appendChild(makeSection('Landmarks'));
   if (pageData.landmarks.length > 0) {
     const chips = document.createElement('div');
@@ -1119,14 +1080,12 @@ async function extractFromPage() {
   return new Promise((resolve) => {
     chrome.runtime.sendMessage({target: "content",type: "PING"},(pingResp) => {
       if(chrome.runtime.lastError || !pingResp?.ok) {
-        // Content script not ready - inject it manually
         chrome.tabs.query({active: true, currentWindow: true}, (tabs) => {
           if(!tabs[0]?.id) {resolve(null); return;}
           chrome.scripting.executeScript(
             {target: {tabId: tabs[0].id}, files:["content.js"]},
             () => {
               if(chrome.runtime.lastError) {resolve(null); return;}
-              // small delay to let content script initialize
               setTimeout(() => {
                 chrome.runtime.sendMessage({target: "content",type: "EXTRACT_PAGE"},(resp) => {
                   if(chrome.runtime.lastError || !resp?.ok) resolve(null);
@@ -1137,7 +1096,6 @@ async function extractFromPage() {
           )
         })
       } else {
-        // content script ready - extract immediately
         chrome.runtime.sendMessage({target: "content",type: "EXTRACT_PAGE"},(resp) => {
           if(chrome.runtime.lastError || !resp?.ok) resolve(null);
           else resolve(resp.data);
@@ -1173,7 +1131,7 @@ function escHtml(str) {
 }
 
 function writeLiveRegion(text){
-  chrome.runtime.sendMessage({target: 'content', type: 'WRITE_LIVE_REGION',text}).catch(() => {}); // fail silently if content script not ready
+  chrome.runtime.sendMessage({target: 'content', type: 'WRITE_LIVE_REGION',text}).catch(() => {});
 }
 
 function isExternalLink(href) {
@@ -1209,7 +1167,6 @@ function showLinkOptions(href, linkText) {
   cancelLinkPreview(true);
   _previewPending = { url: href, linkText };
 
-  // Switch to Q&A tab so buttons appear in the chat log
   const qaTab = [...tabs].find(t => t.dataset.panel === 'qa');
   qaTab?.click();
 
@@ -1248,7 +1205,6 @@ async function executeLinkPreview(choice) {
     return;
   }
 
-  // choice === 'summary'
   if (_ttsEnabled) speak('Fetching summary. Please wait.');
   const typing = appendTyping();
 
@@ -1268,22 +1224,8 @@ async function executeLinkPreview(choice) {
 
 // ── Per-tab state persistence ─────────────────────────────────────────────────
 
-/**
- * Save current UI state for a tab to chrome.storage.session.
- * @param {number|null} tabId
- * @param {{ pageData: object, chatHistory: object[], outlineLines: string[], gistLine: string }} data
- */
-// function saveTabState(tabId, data) {
-//   if (!tabId) return;
-//   chrome.storage.session.set({
-//     [`tab_${tabId}`]: { ...data, analyzedAt: Date.now() }
-//   });
-
-// }
-
 function saveTabState(tabId, data) {
   if (!tabId) return;
-  // Use a promise or a log to confirm it's actually saving
   chrome.storage.session.set({
     [`tab_${tabId}`]: { 
       ...data, 
@@ -1298,7 +1240,6 @@ function saveTabState(tabId, data) {
 
 // ── Tab state restore / clear helpers ─────────────────────────────────────────
 
-/** Restore the outline panel by rebuilding DOM from saved data (with fresh event listeners). */
 function restoreOutline(saved) {
   const gistLine = saved?.gistLine ?? '';
   const outlineLines = saved?.outlineLines ?? [];
@@ -1310,41 +1251,15 @@ function restoreOutline(saved) {
   _lastRenderedSignature = getPageSignature(saved?.pageData ?? null);
 }
 
-/** Re-render chat bubbles from a saved history array. */
-// function restoreChatHistory(history) {
-//   chatLog.innerHTML = '';
-//   if (!history?.length) return;
-//   history.forEach(({ role, content }) => appendMsg(role, content));
-// }
-
-// testing new version 
-
 function restoreChatHistory(history) {
-  chatLog.innerHTML = ''; // Clears the previous tab's UI
-  
+  chatLog.innerHTML = '';
   if (!history || history.length === 0) return;
-  
-history.forEach((msg) => {
-    // Pass ALL properties (role, content, sourceText, sourceXPath)
-    // appendMsg handles the undefined values gracefully.
-
+  history.forEach((msg) => {
     appendMsg(msg.role, msg.content, msg.sourceText, msg.sourceXPath);
-
-
   });
-
-
-  
-  
-
-  
-
-
-  // Ensure the view scrolls to the latest message
   chatLog.scrollTop = chatLog.scrollHeight;
 }
 
-/** Reset the outline panel to its empty state. */
 function clearOutline() {
   _lastRenderedSignature = null;
   pageMapContent.innerHTML = '';
@@ -1352,7 +1267,6 @@ function clearOutline() {
   pageMapEmpty.style.display = '';
 }
 
-/** Clear the chat log and reset the navigate panel. */
 function clearChat() {
   chatLog.innerHTML = '';
 }
@@ -1368,7 +1282,10 @@ function getPageSignature(data) {
   if (!data?.url) return null;
   const headingSig = (data.headings || []).slice(0, 3).map(h => h.text).join('|');
   const actionSig = (data.keyActionLinks || []).slice(0, 3).map(a => a.text).join('|');
-  return `${data.url}::${headingSig}::${actionSig}`;
+  // Include mainContentLinks count so the signature changes when async components
+  // (e.g. d2l-my-courses) finish rendering their course cards after initial extraction.
+  const linkCount = (data.mainContentLinks || data.links || []).length;
+  return `${data.url}::${headingSig}::${actionSig}::${linkCount}`;
 }
 
 function setAnalysisMessage(text) {
@@ -1382,7 +1299,6 @@ async function handlePageUpdated(nextPageData, { fromCache = false, shouldSpeak 
   const signature = getPageSignature(nextPageData);
   if (signature && signature === _lastRenderedSignature) return;
 
-  // Store data always, but don't render until LLM is ready
   if (getEngineStatus() !== 'ready') {
     pageData = nextPageData;
     window.currentPageData = pageData;
@@ -1430,7 +1346,7 @@ function requestCurrentPageAnalysis({ silent = false } = {}) {
     if (resp?.tabId) currentTabId = resp.tabId;
     if (resp?.pageData) {
       const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
-      if (!activeTab || resp.pageData.url !== activeTab.url) return; // URL mismatch — let timeout do fresh extraction
+      if (!activeTab || resp.pageData.url !== activeTab.url) return;
       clearAnalysisTimeout();
       await handlePageUpdated(resp.pageData, { fromCache: !!resp.fromCache, shouldSpeak: true, forceReplace: true });
     } else if (resp?.ok === false) {

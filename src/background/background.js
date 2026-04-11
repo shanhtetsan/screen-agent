@@ -32,8 +32,6 @@ function isExtractableUrl(url) {
  * Replaces the old triggerExtraction so every code path is consistent.
  */
 
-
-
 async function analyzeTab(tabId, reason) {
   try {
     const tab = await chrome.tabs.get(tabId);
@@ -101,25 +99,37 @@ async function analyzeTab(tabId, reason) {
 }
 
 
-
-
-
-
-
-
 chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
   if (changeInfo.status === 'complete') analyzeTab(tabId, 'page_loaded');
 });
 
 // SPA navigations (pushState / replaceState) — only re-analyse the active tab
-chrome.webNavigation.onHistoryStateUpdated.addListener(({ tabId, frameId }) => {
+const spaNavigating = new Map(); // tabId → timestamp
+
+chrome.webNavigation.onHistoryStateUpdated.addListener(({ tabId, frameId, url }) => {
   if (frameId !== 0) return;
   chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
-    if (tabs[0]?.id === tabId) analyzeTab(tabId, 'spa_navigation');
+    if (tabs[0]?.id !== tabId) return;
+
+    const navTimestamp = Date.now();
+    spaNavigating.set(tabId, navTimestamp); // mark as navigating
+    extractionCache.delete(tabId);
+    analyzeTab(tabId, 'spa_navigation');
+
+    // Brightspace custom elements (e.g. d2l-my-courses on the home page)
+    // hydrate their shadow DOM asynchronously after pushState fires.
+    // The first analyzeTab pass above runs at ~300 ms and misses course cards
+    // that aren't in the shadow DOM yet.  A second pass at 2 s catches them.
+    // The timestamp guard self-cancels this if the user navigates again first.
+    if (/brightspace|\/d2l\//i.test(url || '')) {
+      setTimeout(() => {
+        if (spaNavigating.get(tabId) !== navTimestamp) return; // navigated again — abort
+        extractionCache.delete(tabId);
+        analyzeTab(tabId, 'spa_settled');
+      }, 2000);
+    }
   });
 });
-
-
 
 
 // Tab switches — serve cache if URL unchanged, else re-extract
@@ -132,11 +142,34 @@ chrome.tabs.onActivated.addListener(({ tabId }) => {
 });
 
 // Clear cache when tab is closed
-chrome.tabs.onRemoved.addListener(tabId => {extractionCache.delete(tabId); analyzeDebounce.delete(tabId); });
+chrome.tabs.onRemoved.addListener(tabId => {
+  extractionCache.delete(tabId);
+  analyzeDebounce.delete(tabId);
+  spaNavigating.delete(tabId);
+});
 
 chrome.runtime.onInstalled.addListener(async (details) => {
-  if (details.reason !== 'install') return;
+  // Re-inject content script into already-open tabs so the new build takes
+  // effect immediately without requiring manual tab refreshes.
+  if (details.reason === 'install' || details.reason === 'update') {
+    const tabs = await chrome.tabs.query({});
+    for (const tab of tabs) {
+      if (!isExtractableUrl(tab.url)) continue;
+      // Clear the IIFE guard first so the fresh content script actually runs
+      chrome.scripting.executeScript({
+        target: { tabId: tab.id },
+        func: () => { window.__screenAgentInjected = false; }
+      }).then(() =>
+        chrome.scripting.executeScript({
+          target: { tabId: tab.id },
+          files: ['content.js']
+        })
+      ).catch(() => {});
+    }
+  }
+
   // Open the side panel on the active tab so the inline setup flow runs there
+  if (details.reason !== 'install') return;
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
   if (tab?.windowId) chrome.sidePanel.open({ windowId: tab.windowId });
 });
@@ -172,8 +205,34 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
 
   if (msg.type === 'CONTENT_MUTATED' && sender.tab) {
+    const tabId = sender.tab.id;
+
+    // Tier 0: suppress while an SPA navigation is still in progress
+    const lastSpa = spaNavigating.get(tabId);
+    if (lastSpa && Date.now() - lastSpa < 5000) return;
+
+    const cached = extractionCache.get(tabId);
+    const age = cached ? Date.now() - cached.timestamp : Infinity;
+
+    if (age < 2000) {
+      // Tier 1: within 2 s of a fresh analysis — page still settling
+      // (JS bundles evaluating, web-component constructors running). Suppress.
+      return;
+    }
+
+    if (age < 30000) {
+      // Tier 2: 2–30 s after analysis — async components (e.g. d2l-my-courses
+      // fetching course enrolments) just finished rendering. Silently
+      // re-extract so the panel updates automatically, no banner needed.
+      extractionCache.delete(tabId); // bypass 3-s cache, force fresh extraction
+      analyzeTab(tabId, 'content_updated');
+      return;
+    }
+
+    // Tier 3: > 30 s — genuine content change well after the last analysis.
+    // Show the stale banner so the user can decide whether to refresh.
     chrome.runtime.sendMessage({
-      type: 'PAGE_STALE', tabId: sender.tab.id, url: msg.url
+      type: 'PAGE_STALE', tabId, url: msg.url
     }).catch(() => {});
     return;
   }
@@ -203,9 +262,6 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return true;
   }
 });
-
-
-
 
 
 async function fetchPagePreview(url) {
