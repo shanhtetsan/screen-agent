@@ -15,12 +15,15 @@ chrome.action.onClicked.addListener((tab) => {
 // ── Extraction cache ──────────────────────────────────────────────────────────
 // tabId → { url, pageData, timestamp }
 const extractionCache = new Map();
+const analyzeDebounce = new Map(); // tabId → last analyze timestamp
 
 function isExtractableUrl(url) {
   return url &&
     !url.startsWith('chrome://') &&
     !url.startsWith('chrome-extension://') &&
-    !url.startsWith('about:');
+    !url.startsWith('about:') &&
+    !url.startsWith('edge://') &&
+    !url.startsWith('file://');
 }
 
 /**
@@ -28,6 +31,9 @@ function isExtractableUrl(url) {
  * Injects content script if needed, extracts with retry, broadcasts PAGE_UPDATED.
  * Replaces the old triggerExtraction so every code path is consistent.
  */
+
+
+
 async function analyzeTab(tabId, reason) {
   try {
     const tab = await chrome.tabs.get(tabId);
@@ -94,7 +100,13 @@ async function analyzeTab(tabId, reason) {
   return null;
 }
 
-// Full page loads
+
+
+
+
+
+
+
 chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
   if (changeInfo.status === 'complete') analyzeTab(tabId, 'page_loaded');
 });
@@ -107,19 +119,36 @@ chrome.webNavigation.onHistoryStateUpdated.addListener(({ tabId, frameId }) => {
   });
 });
 
+
+
+
 // Tab switches — serve cache if URL unchanged, else re-extract
 chrome.tabs.onActivated.addListener(({ tabId }) => {
-  analyzeTab(tabId, 'tab_activated');
+  chrome.tabs.get(tabId, (tab) => {
+    if (chrome.runtime.lastError || !isExtractableUrl(tab?.url)) return;
+    chrome.runtime.sendMessage({ type: 'TAB_SWITCHED', tabId }).catch(() => {});
+    analyzeTab(tabId, 'tab_activated');
+  });
 });
 
 // Clear cache when tab is closed
-chrome.tabs.onRemoved.addListener(tabId => extractionCache.delete(tabId));
+chrome.tabs.onRemoved.addListener(tabId => {extractionCache.delete(tabId); analyzeDebounce.delete(tabId); });
 
 chrome.runtime.onInstalled.addListener(async (details) => {
   if (details.reason !== 'install') return;
   // Open the side panel on the active tab so the inline setup flow runs there
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
   if (tab?.windowId) chrome.sidePanel.open({ windowId: tab.windowId });
+});
+
+
+// -- Voice shortcut (Alt+Shift+Q) handler
+chrome.commands.onCommand.addListener((command) => {
+  if (command !== 'activate-voice') return;
+  chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
+    if (!tabs[0]?.id) return;
+    chrome.tabs.sendMessage(tabs[0].id, { type: 'ACTIVATE_VOICE' }).catch(() => {});
+  });
 });
 
 // Relay messages from the side panel → active tab content script; handle side-panel requests
@@ -163,11 +192,21 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return true; // async
   }
 
+  if(msg.type === 'ACTIVATE_VOICE') {
+    // Relay from content to side panel
+    chrome.runtime.sendMessage({type: 'ACTIVATE_VOICE'}).catch(() => {});
+    return;
+  }
+
   if (msg.type === 'FETCH_PREVIEW') {
     fetchPagePreview(msg.url).then(data => sendResponse({ ok: !!data, data }));
     return true;
   }
 });
+
+
+
+
 
 async function fetchPagePreview(url) {
   return new Promise(async (resolve) => {

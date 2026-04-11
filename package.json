@@ -4,8 +4,8 @@
   "description": "Local, voice-first conversational web navigation for blind and low-vision users.",
   "type": "module",
   "scripts": {
-    "build": "vite build",
-    "dev": "vite build --watch",
+    "build": "vite build && vite build --config vite.content.config.js",
+    "dev": "vite build --watch && vite build --config vite.content.config.js --watch",
     "test:e2e": "playwright test --config=e2e/playwright.config.ts",
     "test:e2e:auth": "playwright test --config=e2e/playwright.config.ts e2e/auth/setup.spec.ts --headed",
     "test:e2e:report": "open test-results/extraction-report.html"

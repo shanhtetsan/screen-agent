@@ -75,6 +75,7 @@ export function stop() {
   chrome.tts.stop();
   _speaking = false;
   _paused = false;
+  window.speechSynthesis.cancel(); // also stop any Web Speech API utterances just in case
   _pendingText = null;
   _currentText = null;
 }

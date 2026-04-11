@@ -3,8 +3,9 @@
 // State is saved to chrome.storage.session after every analysis and Q&A turn.
 
 import { initEngine, generateOutline, answerQuestion, getEngineStatus, generateLinkPreview } from '../agent/llm.js';
-import { speak, stop as ttsStop, pause as ttsPause, resume as ttsResume, isPaused, loadPrefs, setRate, announce } from '../core/tts.js';
+import { speak, stop as ttsStop, pause as ttsPause, resume as ttsResume, isPaused, isSpeaking, loadPrefs, setRate, announce } from '../core/tts.js';
 import { init as asrInit, startListening, stopListening, isActive as asrIsActive } from '../core/asr.js';
+import { write } from 'node:fs';
 // ── DOM refs ──────────────────────────────────────────────────────────────────
 const $ = id => document.getElementById(id);
 
@@ -39,6 +40,7 @@ let _lastOutlineLines = []; // LLM-parsed outline lines from last render
 let _lastGistLine = '';     // LLM-parsed gist from last render
 
 let _ttsEnabled = true; 
+let _outlineFromLLM = false; // true only when LLM generated the outline
 
 const ANALYSIS_TIMEOUT_MS = 8000;
 
@@ -54,27 +56,46 @@ function setupTTSControls() {
   const btnSRMode  = document.getElementById('btn-sr-mode');
   let _rateDebounce = null; // prevent TTS restart on every px of slider drag
 
+//helper function
 
+function syncPauseBtn() {
+  if(isPaused()) {
+    iconPause.classList.add('hidden');
+    iconResume.classList.remove('hidden');
+    btnPause.setAttribute('aria-label', 'Resume speaking');
+}  else {
+  iconPause.classList.remove('hidden');
+  iconResume.classList.add('hidden');
+  btnPause.setAttribute('aria-label', 'Pause speaking');
+}
+}
 
   const btnStop = document.getElementById('btn-tts-stop');
   btnStop?.addEventListener('click', () => {
     ttsStop();
+    syncPauseBtn();
     announce('Stopped.', 'assertive');
   });
 
-  btnPause.addEventListener('click', () => {
-    if (isPaused()) {
-      ttsResume();
-      iconPause.classList.remove('hidden');
-      iconResume.classList.add('hidden');
-      btnPause.setAttribute('aria-label', 'Pause speaking');
-    } else {
-      ttsPause();
-      iconPause.classList.add('hidden');
-      iconResume.classList.remove('hidden');
-      btnPause.setAttribute('aria-label', 'Resume speaking');
-    }
-  });
+ btnPause.addEventListener('click', () => {
+  // Nothing active — just reset icon and bail
+  if (!isPaused() && !isSpeaking()) {
+    syncPauseBtn(); // snaps icon back to pause state
+    return;
+  }
+
+  if (isPaused()) {
+    ttsResume();
+    iconPause.classList.remove('hidden');
+    iconResume.classList.add('hidden');
+    btnPause.setAttribute('aria-label', 'Pause speaking');
+  } else {
+    ttsPause();
+    iconPause.classList.add('hidden');
+    iconResume.classList.remove('hidden');
+    btnPause.setAttribute('aria-label', 'Resume speaking');
+  }
+});
 
   speedSlider.addEventListener('input', () => {
     const val = parseFloat(speedSlider.value);
@@ -98,16 +119,25 @@ function setupTTSControls() {
     if (!_ttsEnabled) {
       // Screen reader mode ON (TTS disabled)
       ttsStop();
+      syncPauseBtn();
+      btnSRMode.blur();
+      $('normal-panel').setAttribute('inert',''); // hide non-essential UI from screen readers
       btnSRMode.classList.add('bg-violet-600', 'text-white', 'border-violet-600');
       btnSRMode.classList.remove('text-slate-400', 'hover:bg-violet-950', 'hover:text-violet-400');
       btnSRMode.setAttribute('aria-label', 'Enable Screen Agent voice');
-      announce('Screen reader mode on. Screen Agent voice disabled.', 'assertive');
+      setTimeout(() => announce('Screen reader mode on. Screen Agent voice disabled.', 'assertive'), 50);
     } else {
       // Screen reader mode OFF (TTS enabled)
+      syncPauseBtn();
+      $('normal-panel').removeAttribute('inert');
       btnSRMode.classList.remove('bg-violet-600', 'text-white', 'border-violet-600');
       btnSRMode.classList.add('text-slate-400', 'hover:bg-violet-950', 'hover:text-violet-400');
       btnSRMode.setAttribute('aria-label', 'Enable screen reader mode');
       announce('Screen Agent voice enabled.', 'assertive');
+
+
+      const gist = pageData?.gist || pageData?.title;
+      if(gist) setTimeout(() => speak(gist), 2000);
     }
   });
 
@@ -349,6 +379,7 @@ function initNormalPanel() {
         btnSRMode.classList.add('bg-violet-600', 'text-white', 'border-violet-600');
         btnSRMode.classList.remove('text-slate-400', 'hover:bg-violet-950', 'hover:text-violet-400');
         btnSRMode.setAttribute('aria-label', 'Enable Screen Agent voice');
+        setTimeout(() => announce('Screen reader mode on. Screen Agent voice disabled.', 'assertive'), 300);
       }
     }
   });
@@ -394,6 +425,11 @@ function initNormalPanel() {
       return;
     }
 
+    if(msg.type === 'ACTIVATE_VOICE') {
+      btnVoice.click(); // reuse existing toggle logic
+      return;
+    }
+
     if (msg.type !== 'TAB_SWITCHED') return;
 
     // Stop any active voice recording before switching tab state
@@ -404,23 +440,20 @@ function initNormalPanel() {
       voiceStatus.classList.add('hidden');
     }
 
-    currentTabId = msg.tabId;
+if (msg.type === 'TAB_SWITCHED') {
+  currentTabId = msg.tabId;
 
-    if (msg.wasAnalyzedBefore) {
-      _lastRenderedSignature = null; // force re-render with cached data
-      chrome.storage.session.get(`tab_${msg.tabId}`, (result) => {
-        const saved = result[`tab_${msg.tabId}`];
-        if (!saved) {
-          _lastRenderedSignature = null;
-          return;
-        };
-        pageData    = saved.pageData    ?? null;
-        chatHistory = saved.chatHistory ?? [];
-        restoreOutline(saved);
-        renderNavPanel(true);
-        restoreChatHistory(saved.chatHistory);
-        if (_ttsEnabled) speak('Welcome back. This page was analyzed earlier. Your previous conversation is here.');
-      });
+  // Always check session storage — extraction cache unreliable after SW restart
+  chrome.storage.session.get(`tab_${msg.tabId}`, (result) => {
+    const saved = result[`tab_${msg.tabId}`];
+
+    if (saved?.pageData || saved?.chatHistory?.length) {
+      pageData    = saved.pageData    ?? null;
+      chatHistory = saved.chatHistory ?? [];
+      restoreOutline(saved);
+      restoreChatHistory(saved.chatHistory);
+      renderNavPanel(true);
+      if (_ttsEnabled) speak('Welcome back. This page was analyzed earlier. Your previous conversation is here.');
     } else {
       chatHistory = [];
       _lastGistLine = '';
@@ -432,6 +465,12 @@ function initNormalPanel() {
       announce('New page detected.', 'polite');
       requestCurrentPageAnalysis({ silent: true });
     }
+  });
+}
+
+
+
+
   });
 
   const { setupComplete } = await chrome.storage.local.get(['setupComplete']);
@@ -458,23 +497,33 @@ async function startModelLoad() {
   });
 
   const status = getEngineStatus();
-  if (status === 'ready') {
-    modelBadge.textContent = 'local LLM ✓';
-    modelBadge.classList.add('ready', '!text-emerald-600', '!border-emerald-200', '!bg-emerald-50');
-    if (_ttsEnabled) speak('Screen Agent ready. Local model loaded.', { interrupt: true });
-  } else if (status === 'unavailable') {
-    modelBadge.textContent = 'heuristic mode';
-    if (_ttsEnabled) speak('Screen Agent ready. Using heuristic mode — WebGPU not available.', { interrupt: true });
-  } else {
-    modelBadge.textContent = 'heuristic mode';
+if (status === 'ready') {
+  modelBadge.textContent = 'local LLM ✓';
+  modelBadge.classList.add('ready', '!text-emerald-600', '!border-emerald-200', '!bg-emerald-50');
+  if (_ttsEnabled) {
+    speak('Screen Agent ready. Local model loaded.', {
+      interrupt: true,
+      onEnd: () => {
+        if (_outlineFromLLM) {
+          const gist = pageData?.gist || pageData?.title;
+          if (gist && _ttsEnabled) speak(gist);
+        }
+      }
+    });
   }
+} else if (status === 'unavailable') {
+  modelBadge.textContent = 'heuristic mode';
+  if (_ttsEnabled) speak('Screen Agent ready. Using heuristic mode — WebGPU not available.', { interrupt: true });
+} else {
+  modelBadge.textContent = 'heuristic mode';
+}
 
-  // If page data arrived before the LLM was ready, the earlier renderOutline() call
-  // ran with no model available and produced only a heading fallback (or nothing).
-  // Now that the engine has initialized, re-render to get the full gist + outline.
-  if (pageData && pageMapContent.innerHTML === '') {
-    renderOutline({ shouldSpeak: true });
-  }
+if (pageData && !_outlineFromLLM) {
+  await renderOutline({ shouldSpeak: false });
+  renderNavPanel(true);
+  const gist = pageData?.gist || pageData?.title;
+  if (gist && _ttsEnabled) speak(gist);
+}
 }
 
 
@@ -593,6 +642,7 @@ async function renderOutline({ shouldSpeak = true } = {}) {
   if (!pageData) return;
 
   const raw = await generateOutline(pageData);
+  _outlineFromLLM = getEngineStatus() === 'ready'; // if outline contains LLM-generated content, we'll want to re-render after model load to get the full outline (otherwise we may have rendered too early with a fallback gist-only outline)
   const lines = raw.split('\n');
   let gistLine = '';
   const outlineLines = [];
@@ -620,7 +670,8 @@ async function renderOutline({ shouldSpeak = true } = {}) {
   }
 
   if (shouldSpeak) {
-    if (_ttsEnabled) speak(gistLine || pageData?.title || 'Page ready.', { interrupt: true });
+    if (_ttsEnabled) {speak(gistLine || pageData?.title || 'Page ready.', { interrupt: true })}
+    else writeLiveRegion(gistLine || pageData?.title || 'Page ready.'); // for screen reader users in TTS-off mode, still announce new gist via live region updates
   }
 }
 
@@ -706,9 +757,23 @@ async function sendQuestion() {
     const { answer, sourceText, sourceXPath } = await answerQuestion(question, pageData, chatHistory);
     typing.remove();
     appendMsg('assistant', answer, sourceText, sourceXPath);
-    chatHistory.push({ role: 'assistant', content: answer });
+
+    // chatHistory.push({ role: 'assistant', content: answer });
+
+    // testing new
+
+    chatHistory.push({ 
+      role: 'assistant', 
+      content: answer, 
+      sourceText: sourceText, 
+      sourceXPath: sourceXPath 
+    });
+
     if (chatHistory.length >= 20) chatHistory = chatHistory.slice(-20);
-    if (_ttsEnabled) speak(answer, { interrupt: true });
+    if (_ttsEnabled){ speak(answer, { interrupt: true })}
+    else {
+      writeLiveRegion(answer); // for screen reader users in TTS-off mode, still announce new answers via live region updates
+    };
 
     // Persist updated chat history for this tab
     saveTabState(currentTabId, {
@@ -1107,6 +1172,10 @@ function escHtml(str) {
     .replace(/"/g, '&quot;');
 }
 
+function writeLiveRegion(text){
+  chrome.runtime.sendMessage({target: 'content', type: 'WRITE_LIVE_REGION',text}).catch(() => {}); // fail silently if content script not ready
+}
+
 function isExternalLink(href) {
   try {
     const url = new URL(href);
@@ -1204,10 +1273,26 @@ async function executeLinkPreview(choice) {
  * @param {number|null} tabId
  * @param {{ pageData: object, chatHistory: object[], outlineLines: string[], gistLine: string }} data
  */
+// function saveTabState(tabId, data) {
+//   if (!tabId) return;
+//   chrome.storage.session.set({
+//     [`tab_${tabId}`]: { ...data, analyzedAt: Date.now() }
+//   });
+
+// }
+
 function saveTabState(tabId, data) {
   if (!tabId) return;
+  // Use a promise or a log to confirm it's actually saving
   chrome.storage.session.set({
-    [`tab_${tabId}`]: { ...data, analyzedAt: Date.now() }
+    [`tab_${tabId}`]: { 
+      ...data, 
+      analyzedAt: Date.now() 
+    }
+  }, () => {
+    if (chrome.runtime.lastError) {
+      console.error("Save failed:", chrome.runtime.lastError);
+    }
   });
 }
 
@@ -1226,10 +1311,37 @@ function restoreOutline(saved) {
 }
 
 /** Re-render chat bubbles from a saved history array. */
+// function restoreChatHistory(history) {
+//   chatLog.innerHTML = '';
+//   if (!history?.length) return;
+//   history.forEach(({ role, content }) => appendMsg(role, content));
+// }
+
+// testing new version 
+
 function restoreChatHistory(history) {
-  chatLog.innerHTML = '';
-  if (!history?.length) return;
-  history.forEach(({ role, content }) => appendMsg(role, content));
+  chatLog.innerHTML = ''; // Clears the previous tab's UI
+  
+  if (!history || history.length === 0) return;
+  
+history.forEach((msg) => {
+    // Pass ALL properties (role, content, sourceText, sourceXPath)
+    // appendMsg handles the undefined values gracefully.
+
+    appendMsg(msg.role, msg.content, msg.sourceText, msg.sourceXPath);
+
+
+  });
+
+
+  
+  
+
+  
+
+
+  // Ensure the view scrolls to the latest message
+  chatLog.scrollTop = chatLog.scrollHeight;
 }
 
 /** Reset the outline panel to its empty state. */
@@ -1269,6 +1381,13 @@ async function handlePageUpdated(nextPageData, { fromCache = false, shouldSpeak 
 
   const signature = getPageSignature(nextPageData);
   if (signature && signature === _lastRenderedSignature) return;
+
+  // Store data always, but don't render until LLM is ready
+  if (getEngineStatus() !== 'ready') {
+    pageData = nextPageData;
+    window.currentPageData = pageData;
+    return;
+  }
 
   if (forceReplace || !pageData || fromCache || pageData.url !== nextPageData.url) {
     clearOutline();

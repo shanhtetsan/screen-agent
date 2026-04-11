@@ -34,6 +34,15 @@
     "service_worker": "background.js",
     "type": "module"
   },
+  "commands":{
+    "activate-voice": {
+      "suggested_key": {
+        "default": "Alt+Shift+Q"
+
+      },
+      "description": "Activate Screen Agent voice input"
+    }
+  },
   "content_scripts": [
     {
       "matches": ["<all_urls>"],

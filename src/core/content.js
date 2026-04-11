@@ -1,6 +1,8 @@
 // content.js — injected into every page
 // Extracts page structure: headings, landmarks, links, visible text segments
 
+import { send } from "node:process";
+
 (function () {
   // Prevent double-injection
   if (window.__screenAgentInjected) return;
@@ -1113,9 +1115,23 @@ return {
       }
       sendResponse({ success: true, method: 'click' });
       return true;
-    } else if (msg.type === 'PING') {
+    } else if (msg.type === 'WRITE_LIVE_REGION'){
+      const region = document.getElementById('screen-agent-live');
+      if(region){
+        region.textContent = ' ';
+        setTimeout(() => {
+          region.textContent = msg.text;
+        }, 50);
+        sendResponse({ ok: true });
+      }
+    } else if (msg.type === 'ACTIVATE_VOICE'){
+      chrome.runtime.sendMessage({type: 'ACTIVATE_VOICE'});
       sendResponse({ ok: true });
     }
+    
+    else if (msg.type === 'PING') {
+      sendResponse({ ok: true });
+    } 
     return true; // keep channel open for async
   });
 
@@ -1150,4 +1166,21 @@ return {
   }
 
   setupMutationObserver();
+
+// -- SR Live Region -----------
+
+function injectLiveRegion() {
+  if(document.getElementById('screen-agent-live')) return;
+
+  const div = document.createElement('div');
+  div.id = 'screen-agent-live';
+  div.setAttribute('role', 'status');
+  div.setAttribute('aria-live','assertive');
+  div.setAttribute('aria-atomic','true');
+div.style.cssText = 'position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;';
+document.body.appendChild(div);
+}
+
+injectLiveRegion();
+
 })();

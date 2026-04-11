@@ -13,19 +13,15 @@ function copyStaticPlugin() {
           fs.copyFileSync(`icons/${f}`, `dist/icons/${f}`)
         );
       }
-    
-    fs.writeFileSync("dist/manifest.json",JSON.stringify(
-      JSON.parse(fs.readFileSync("manifest.json","utf-8")),null,2
-    ));
+      fs.writeFileSync("dist/manifest.json", JSON.stringify(
+        JSON.parse(fs.readFileSync("manifest.json", "utf-8")), null, 2
+      ));
+    }
   }
-}
 }
 
 export default defineConfig({
-  plugins: [
-    tailwindcss(),
-    copyStaticPlugin(),
-  ],
+  plugins: [tailwindcss(), copyStaticPlugin()],
   root: '.',
   build: {
     outDir: 'dist',
@@ -35,9 +31,8 @@ export default defineConfig({
     assetsInlineLimit: 0,
     rollupOptions: {
       input: {
-        sidepanel:   resolve(__dirname, 'pages/sidepanel.html'),
-        background:  resolve(__dirname, 'src/background/background.js'),
-        content:     resolve(__dirname, 'src/core/content.js'),
+        sidepanel:  resolve(__dirname, 'pages/sidepanel.html'),
+        background: resolve(__dirname, 'src/background/background.js'),
       },
       output: {
         entryFileNames: '[name].js',
@@ -45,4 +40,4 @@ export default defineConfig({
       },
     },
   },
-})
+});
