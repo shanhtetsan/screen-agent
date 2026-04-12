@@ -34,13 +34,28 @@
     "service_worker": "background.js",
     "type": "module"
   },
-  "commands":{
+  "commands": {
+    "open-side-panel": {
+      "suggested_key": { "default": "Alt+Shift+S" },
+      "description": "Open Screen Agent side panel"
+    },
     "activate-voice": {
       "suggested_key": {
-        "default": "Alt+Shift+Q"
-
+        "default": "Alt+Shift+V",
+        "mac": "Alt+Shift+V"
       },
-      "description": "Activate Screen Agent voice input"
+      "description": "Activate voice input"
+    },
+    "open-page-map": {
+      "suggested_key": { "default": "Alt+Shift+M" },
+      "description": "Switch to Page Map tab"
+    },
+    "open-qna": {
+      "suggested_key": {
+        "default": "Alt+Shift+Q",
+        "mac": "Alt+Shift+Q"
+      },
+      "description": "Switch to Q&A tab and focus input"
     }
   },
   "content_scripts": [

@@ -144,8 +144,14 @@ chrome.runtime.onInstalled.addListener(async (details) => {
 	if (tab?.windowId) chrome.sidePanel.open({ windowId: tab.windowId });
 });
 chrome.commands.onCommand.addListener((command) => {
-	if (command !== "activate-voice") return;
-	chrome.tabs.query({
+	if (command === "open-side-panel") chrome.tabs.query({
+		active: true,
+		currentWindow: true
+	}, (tabs) => {
+		if (tabs[0]?.windowId) chrome.sidePanel.open({ windowId: tabs[0].windowId });
+	});
+	if (command === "open-page-map" || command === "open-qna") chrome.runtime.sendMessage({ type: command }).catch(() => {});
+	if (command === "activate-voice") chrome.tabs.query({
 		active: true,
 		currentWindow: true
 	}, (tabs) => {

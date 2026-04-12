@@ -175,13 +175,22 @@ chrome.runtime.onInstalled.addListener(async (details) => {
 });
 
 
-// -- Voice shortcut (Alt+Shift+Q) handler
+// -- Keyboard shortcut handler
 chrome.commands.onCommand.addListener((command) => {
-  if (command !== 'activate-voice') return;
-  chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
-    if (!tabs[0]?.id) return;
-    chrome.tabs.sendMessage(tabs[0].id, { type: 'ACTIVATE_VOICE' }).catch(() => {});
-  });
+  if (command === 'open-side-panel') {
+    chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
+      if (tabs[0]?.windowId) chrome.sidePanel.open({ windowId: tabs[0].windowId });
+    });
+  }
+  if (command === 'open-page-map' || command === 'open-qna') {
+    chrome.runtime.sendMessage({ type: command }).catch(() => {});
+  }
+  if (command === 'activate-voice') {
+    chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
+      if (!tabs[0]?.id) return;
+      chrome.tabs.sendMessage(tabs[0].id, { type: 'ACTIVATE_VOICE' }).catch(() => {});
+    });
+  }
 });
 
 // Relay messages from the side panel → active tab content script; handle side-panel requests
