@@ -279,9 +279,13 @@ function setupMicStep() {
         setupSpeak('Microphone access granted. Moving on.');
         setTimeout(() => setupGoToStep(2), 1800);
       })
-      .catch(() => {
+      .catch((err) => {
         chrome.storage.local.set({ micGranted: false });
-        statusEl.textContent = 'Microphone access denied.';
+        let msg = 'Microphone access denied.';
+        if (err.name === 'NotAllowedError') {
+          msg += ' If you already clicked Allow, check Windows Settings → Privacy & Security → Microphone and make sure Chrome or Edge is toggled on. Then click Retry.';
+        }
+        statusEl.textContent = msg;
         setupSpeak('Microphone access was denied. Press Retry microphone to try again, or Continue without microphone to skip.');
         retryBtn.hidden = false;
         setTimeout(() => retryBtn.focus(), 50);
@@ -696,8 +700,8 @@ function setupChatPanel() {
       voiceStatus.classList.add('hidden');
       btnVoice.classList.remove('active', 'bg-red-500', 'text-white', 'border-red-500');
       btnVoice.setAttribute('aria-label', 'Start voice input');
-      if(error === "not allowed"){
-        appendSystemMsg("Microphone access denied. Allow it in Chrome settings and try again.");
+      if (error === 'NotAllowedError') {
+        appendSystemMsg('Microphone access denied. If you already clicked Allow, check Windows Settings → Privacy & Security → Microphone and make sure Chrome or Edge is toggled on. Then try again.');
         safeAnnounce('Microphone unavailable.', 'assertive');
       } else if (error && error !== "no-speech"){
         appendSystemMsg("Voice input error: " + error);

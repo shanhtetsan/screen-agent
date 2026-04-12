@@ -21,7 +21,7 @@ export async function startListening() {
     const stream = await navigator.mediaDevices.getUserMedia({audio: true});
     stream.getTracks().forEach(t => t.stop());
   } catch (err) {
-    _onEnd && _onEnd(null,"not-allowed");
+    _onEnd && _onEnd(null, err.name || 'not-allowed');
     return
   }
 

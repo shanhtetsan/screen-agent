@@ -95,42 +95,155 @@
                     <a href="/v1/index.php">About</a>
             <a href="/v1/articleMenu.php">Education</a>
 
-                            <a href="/v1/clientDashboard.php" style="white-space: nowrap;">Log In</a>
+                            <a href="/v1/clientDashboard.php" style="white-space: nowrap;">Case Tracker</a>
             
+                            <a href="/v1/client/mail.php?redirect=mail" style="white-space: nowrap;">Mail Inbox</a>
             
+                            <a href="/v1/logout.php" style="white-space: nowrap;">Log Out</a>
                     
         <!-- Admin-only links -->
             </nav>
 </div>
         </header>
 
+<!-- User info operations -->
+
+
+
+
+
 <main>
-    <h1 class="center-title">Login</h1>
+    <style> 
+        @media screen and (min-width: 600px)  {
+            .mobile-break { display: none; }
+        } 
+    </style>
+    <h1 class="center-title">မင်္ဂလာပါ, <br class="mobile-break"> Shan Htet San </h1>
     
-    <!-- Login Error Message -->
-    
-    <!-- Login Form -->
-    <form class="small-form" action="/v1/php/authenticate.php" method="post">        
-        <label for="email">Email:</label>
-        <input type="text" id="email" name="email" required="">
+    <!-- Dashboard content goes here -->
+    <section id="main-content">
 
-        <label for="password">Password:</label>
-        <input type="password" id="password" name="password" required="">
+        <!-- Profile Info Section  -->
+        <div class="dashboard-section profile-info">
+            <div class="profile-image">
+                                    <img src="img/default_profile.png" alt="Default Profile Image">
+                            </div>
+            <div class="profile-details">
+                <p><strong>Name:</strong> Shan Htet San</p>
+                <!--<p><strong>Phone Number:</strong> </p>-->
+                <p><strong>Email:</strong> shanhtetsan01@usird-client.org</p>
+            </div>
+            <button class="button" id="change-picture-button">Profile Picture ပြောင်းရန်</button>
+            <div class="form-container" id="profile-picture-form">
+                <form action="php/uploadProfilePicture.php" method="post" enctype="multipart/form-data">
+                    <label for="profile-picture">Choose a file:</label>
+                    <input type="file" name="profile-picture" id="profile-picture" accept="image/*">
+                    <button type="submit" class="button">Upload</button>
+                </form>
+            </div>
+        </div>
+        
+        <!-- External Client Section (clientId == 0) -->
+        <form action="php/deleteReceipt.php" method="post" onsubmit="return confirm('Are you sure you want to delete this receipt number?');"><h2 class="center-title"> <span style="color:#61211e"> USCIS Case Tracking: </span> <span style="color:#333">IOE9032222050</span> </h2><div class="uscis-case"><p><strong>Form Type:</strong> I-765</p><p><strong>Status:</strong> Card Was Produced</p><p><strong>Description:</strong> On March 10, 2026, we produced your new card for your Form I-765, Application for Employment Authorization, Receipt Number IOE9032222050. The tracking number assigned is UNAVAILABLE. You can use your tracking number at www.USPS.com in the Quick Tools Tracking section. If you move, go to &lt;a href="https://www.uscis.gov/addresschange" target="_blank"&gt;www.uscis.gov/addresschange&lt;/a&gt;  to give us your new mailing address.</p><p><strong>Submitted Date:</strong> </p><p><strong>Last Updated:</strong> 2026-04-12</p><hr style="margin-top:20px; margin-bottom:20px"><h3>Historical Case Status Updates:</h3><p><strong>2026-03-05</strong> : Your Form I-765, Application for Employment Authorization, has been approved.</p><p><strong>2026-02-09</strong> : We received your Form I-765, Application for Employment Authorization, and sent you a receipt notice.</p></div><input type="hidden" name="receiptNumber" value="IOE9032222050"><button type="submit" style="width:100%" class="button">Delete</button></form><form action="php/deleteReceipt.php" method="post" onsubmit="return confirm('Are you sure you want to delete this receipt number?');"><h2 class="center-title"> <span style="color:#61211e"> USCIS Case Tracking: </span> <span style="color:#333">MGL2502145983</span> </h2><div class="uscis-case"><p><strong>Form Type:</strong> I-589</p><p><strong>Status:</strong> Decision Is Pending</p><p><strong>Description:</strong> You completed your interview. The time it takes USCIS to issue a decision after completion of an interview may vary. At the end of your interview, an officer told you either: (1) you would need to return to the office to “pick up” the decision on your application in person; or (2) we would send the decision on your application to you. If an officer told you that you would need to pick up the decision on your application, and you fail to do so at the scheduled time, your failure to pick up the decision as scheduled is considered an applicant-caused delay for purposes of eligibility for employment authorization.&lt;br&gt;&lt;br&gt;For information related to the 180-Day Asylum EAD Clock and the Form I-765, Application for Employment Authorization, please review: &lt;a href="https://www.uscis.gov/sites/default/files/document/notices/Applicant-Caused-Delays-in-Adjudications-of-Asylum-Applications-and-Impact-on-Employment-Authorization.pdf" target="_blank"&gt;The 180-Day Asylum EAD Notice&lt;/a&gt;.</p><p><strong>Submitted Date:</strong> </p><p><strong>Last Updated:</strong> 01-01-2026 12:00:00</p><hr style="margin-top:20px; margin-bottom:20px"><h3>Historical Case Status Updates:</h3><p><strong>2025-12-31</strong> : Your application with USCIS is still pending.</p><p><strong>2025-12-08</strong> : You completed your interview with USCIS.</p><p><strong>2025-12-31</strong> : Your application with USCIS is still pending.</p><p><strong>2025-10-18</strong> : Your interview has been scheduled. You will receive an interview notice.</p><p><strong>2025-10-17</strong> : The next step in your application is an in-person interview. Once your interview is scheduled, you will receive an interview notice.</p><p><strong>2025-09-09</strong> : We scheduled you or a dependent included on your application for a biometrics collection appointment.</p><p><strong>2025-09-05</strong> : We received your application and issued you a receipt notice.</p></div><input type="hidden" name="receiptNumber" value="MGL2502145983"><button type="submit" style="width:100%" class="button">Delete</button></form>
+        
+        <!-- USCIS Case Status -->
+        <div class="dashboard-section">
 
-        <button type="submit">Submit</button>
-    </form>
+            <h2> USCIS Case Status:</h2>
+            
+            <ul>
+                <li><span class="case-label transform-label">Submission Date:</span><span class="case-value date-value">2025-09-05</span></li><li><span class="case-label transform-label">Biometrics Appointment:</span><span class="case-value date-value">2025-10-02</span></li><li><span class="case-label transform-label">Ead Submission Eligibility:</span><span class="case-value status-button status-complete">2026-02-02</span></li><li><span class="case-label transform-label">Interview Appointment:</span><span class="case-value date-value">2025-12-05</span></li>            </ul>
+        </div>
+        
+         
 
-    <!-- Register Button -->
-    <div style="text-align: center; margin-top: 20px;">
-        <p>Don't have an account?</p>
-        <a href="register.php" style="text-decoration: none;">
-            <button style="padding: 10px 20px; background-color: #6a1b1a; color: #fff; border: none; border-radius: 5px; cursor: pointer;">
-                Register
-            </button>
-        </a>
+        
+        <form action="php/addReceiptNumber.php" method="post" onsubmit="return validateReceiptNumber();">
+            <h1 class="center-title">Receipt Number ထည့်ရန်</h1>
+            <label for="receiptNumber">Receipt Number:</label>
+            <input type="text" id="receiptNumber" name="receiptNumber" required="">
+        
+            <button type="submit">Case ထည့်မည်</button>
+        </form>
+        
+        <script>
+        function validateReceiptNumber() {
+            const receiptNumber = document.getElementById('receiptNumber').value.trim().toUpperCase();
+            const pattern = /^(EAC|WAC|LIN|SRC|NBC|MSC|IOE|MGL|ZSF|ZCH|ZNK|LGL)[0-9]{10}$/;
+        
+            if (!pattern.test(receiptNumber)) {
+                alert('Invalid receipt number format. It must start with a valid prefix (e.g. EAC, WAC, IOE, MGL, ZNK, LGL) followed by 10 digits.');
+                return false;
+            }
+            return true;
+        }
+        </script>
+
+
+    </section>
+
+    <!-- PDF iframe, initially hidden -->
+    <div class="dashboard-section" id="pdf-section" style="display:none;">
+        <button class="button" style="float:right; margin-bottom: 20px;" onclick="closePDF()">Close PDF</button>
+        <a id="download-pdf" class="button" style="float:right; margin-right: 10px; margin-bottom: 20px;" href="#" download="">Download PDF</a>
+        <iframe id="pdf-viewer" style="width:100%; height:600px; border:none;" src=""></iframe>
     </div>
 
+    
 </main>
+
+<script>
+    function loadPDF(type) {
+        var iframe = document.getElementById('pdf-viewer');
+        var mainContent = document.getElementById('main-content');
+        var pdfSection = document.getElementById('pdf-section');
+        var downloadButton = document.getElementById('download-pdf');
+    
+        var pdfUrl = 'php/viewPDF.php?type=' + type;
+    
+        // Set the PDF source for the iframe
+        iframe.src = pdfUrl;
+        
+        // Set the download link for the button
+        downloadButton.href = pdfUrl;
+    
+        mainContent.style.display = 'none';
+        pdfSection.style.display = 'block';
+    }
+    
+    function closePDF() {
+        var mainContent = document.getElementById('main-content');
+        var pdfSection = document.getElementById('pdf-section');
+    
+        pdfSection.style.display = 'none';
+        mainContent.style.display = 'block';
+    }
+
+
+    // Profile Picture Upload Button
+    document.getElementById('change-picture-button').addEventListener('click', function() {
+        var formContainer = document.getElementById('profile-picture-form');
+        if (formContainer.style.display === 'none' || formContainer.style.display === '') {
+            formContainer.style.display = 'flex';
+        } else {
+            formContainer.style.display = 'none';
+        }
+    });
+    
+    // Get the 'role' from the URL
+    const urlParams = new URLSearchParams(window.location.search);
+    const role = urlParams.get('role');
+
+    // Store 'role' in session storage
+    if (role) {
+        sessionStorage.setItem('user_role', role);
+        document.getElementById('user-role').textContent = 'Your role: ' + role;
+    }
+
+    // Example of retrieving the stored role
+    const storedRole = sessionStorage.getItem('user_role');
+    console.log('Stored Role: ', storedRole);
+</script>
 
         </div>
         <!-- Reference for Javascript File -->

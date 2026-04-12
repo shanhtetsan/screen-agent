@@ -10,10 +10,10 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const SITES = [
-  { name: 'usird-dashboard', url: 'https://usird.org/v1/clientDashboard.php', requiresAuth: false },
-  { name: 'github-home', url: 'https://github.com', requiresAuth: false },
+  { name: 'usird-dashboard', url: 'https://usird.org/v1/clientDashboard.php', requiresAuth: true },
+  { name: 'github-home', url: 'https://github.com', requiresAuth: true },
 { name: 'brightspace-home', url: 'https://brightspace.cuny.edu/d2l/home/1112617', requiresAuth: true },
-  { name: 'notion-workspace', url: 'https://www.notion.so', requiresAuth: true },
+   { name: 'bmcc-home', url: 'https://www.bmcc.cuny.edu', requiresAuth: false },
 ];
 
 const OUT_DIR = path.resolve(__dirname, 'fixtures/pages');

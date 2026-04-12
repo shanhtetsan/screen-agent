@@ -9,6 +9,7 @@ const ROUTES: Record<string, string> = {
   '/usird-dashboard':  'usird-dashboard.html',
   '/github-home':      'github-home.html',
   '/brightspace-home': 'brightspace-home.html',
+  '/bmcc-home':       'bmcc-home.html',
 };
 
 export function startFixtureServer(port = 4000): Promise<http.Server> {
