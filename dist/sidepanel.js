@@ -20309,6 +20309,15 @@ function initNormalPanel() {
 			btnVoice.click();
 			return;
 		}
+		if (msg.type === "open-page-map") {
+			[...tabs].find((t) => t.dataset.panel === "page-map")?.click();
+			return;
+		}
+		if (msg.type === "open-qna") {
+			[...tabs].find((t) => t.dataset.panel === "qa")?.click();
+			setTimeout(() => chatInput?.focus(), 100);
+			return;
+		}
 		if (msg.type !== "TAB_SWITCHED") return;
 		if (isActive()) {
 			stopListening();

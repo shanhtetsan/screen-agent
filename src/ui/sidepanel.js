@@ -441,6 +441,19 @@ function initNormalPanel() {
       return;
     }
 
+    if (msg.type === 'open-page-map') {
+      const mapTab = [...tabs].find(t => t.dataset.panel === 'page-map');
+      mapTab?.click();
+      return;
+    }
+
+    if (msg.type === 'open-qna') {
+      const qaTab = [...tabs].find(t => t.dataset.panel === 'qa');
+      qaTab?.click();
+      setTimeout(() => chatInput?.focus(), 100);
+      return;
+    }
+
     if (msg.type !== 'TAB_SWITCHED') return;
 
     if (asrIsActive()) {
