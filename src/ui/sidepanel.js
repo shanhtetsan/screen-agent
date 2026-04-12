@@ -5,6 +5,37 @@
 import { initEngine, generateOutline, answerQuestion, getEngineStatus, generateLinkPreview } from '../agent/llm.js';
 import { speak, stop as ttsStop, pause as ttsPause, resume as ttsResume, isPaused, isSpeaking, loadPrefs, setRate, announce } from '../core/tts.js';
 import { init as asrInit, startListening, stopListening, isActive as asrIsActive } from '../core/asr.js';
+
+// safeAnnounce: silenced when SR mode is active (_ttsEnabled = false).
+// Screen readers handle their own narration; our system announcements
+// become double-speech noise in that mode.
+// Exception: the two SR-mode toggle confirmations call safeAnnounce() directly
+// so the user always hears that the mode changed.
+function safeAnnounce(msg, priority) {
+  if (!_ttsEnabled) return;
+  if (_answerRecentlySpoken) return;
+  announce(msg, priority);
+}
+
+// announceToSR: writes text into a live region inside the side panel DOM so
+// the screen reader picks it up regardless of page context.
+// Used in SR mode wherever speak() is silenced.
+function announceToSR(text) {
+  if (!text) return;
+  let region = document.getElementById('sa-panel-live');
+  if (!region) {
+    region = document.createElement('div');
+    region.id = 'sa-panel-live';
+    region.setAttribute('role', 'status');
+    region.setAttribute('aria-live', 'assertive');
+    region.setAttribute('aria-atomic', 'true');
+    region.style.cssText = 'position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0;padding:0;margin:0;';
+    document.body.appendChild(region);
+  }
+  // Clear first so identical consecutive answers still get announced
+  region.textContent = '';
+  setTimeout(() => { region.textContent = text; }, 50);
+}
 // ── DOM refs ──────────────────────────────────────────────────────────────────
 const $ = id => document.getElementById(id);
 
@@ -40,6 +71,7 @@ let _lastGistLine = '';
 
 let _ttsEnabled = true; 
 let _outlineFromLLM = false;
+let _answerRecentlySpoken = false; // guard: don't overwrite live region with gist if answer just read
 
 const ANALYSIS_TIMEOUT_MS = 8000;
 
@@ -71,7 +103,7 @@ function syncPauseBtn() {
   btnStop?.addEventListener('click', () => {
     ttsStop();
     syncPauseBtn();
-    announce('Stopped.', 'assertive');
+    safeAnnounce('Stopped.', 'assertive');
   });
 
  btnPause.addEventListener('click', () => {
@@ -355,19 +387,6 @@ function initNormalPanel() {
   setupChatPanel();
   startModelLoad();
 
-  chrome.storage.local.get('srMode', (result) => {
-    if (result.srMode) {
-      _ttsEnabled = false;
-      const btnSRMode = document.getElementById('btn-sr-mode');
-      if (btnSRMode) {
-        btnSRMode.classList.add('bg-violet-600', 'text-white', 'border-violet-600');
-        btnSRMode.classList.remove('text-slate-400', 'hover:bg-violet-950', 'hover:text-violet-400');
-        btnSRMode.setAttribute('aria-label', 'Enable Screen Agent voice');
-        setTimeout(() => announce('Screen reader mode on. Screen Agent voice disabled.', 'assertive'), 300);
-      }
-    }
-  });
-
   chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
     currentTabId = tabs[0]?.id ?? null;
   });
@@ -439,7 +458,7 @@ if (msg.type === 'TAB_SWITCHED') {
       restoreOutline(saved);
       restoreChatHistory(saved.chatHistory);
       renderNavPanel(true);
-      if (_ttsEnabled) speak('Welcome back. This page was analyzed earlier. Your previous conversation is here.');
+      if (_ttsEnabled && !_answerRecentlySpoken) speak('Welcome back. This page was analyzed earlier. Your previous conversation is here.');
     } else {
       chatHistory = [];
       _lastGistLine = '';
@@ -448,7 +467,7 @@ if (msg.type === 'TAB_SWITCHED') {
       clearChat();
       _lastRenderedSignature = null;
       pageData = null;
-      announce('New page detected.', 'polite');
+      safeAnnounce('New page detected.', 'polite');
       requestCurrentPageAnalysis({ silent: true });
     }
   });
@@ -645,9 +664,9 @@ async function renderOutline({ shouldSpeak = true } = {}) {
     });
   }
 
-  if (shouldSpeak) {
-    if (_ttsEnabled) {speak(gistLine || pageData?.title || 'Page ready.', { interrupt: true })}
-    else writeLiveRegion(gistLine || pageData?.title || 'Page ready.');
+  if (shouldSpeak && !_answerRecentlySpoken) {
+    if (_ttsEnabled) speak(gistLine || pageData?.title || 'Page ready.', { interrupt: true });
+    else announceToSR(gistLine || pageData?.title || 'Page ready.');
   }
 }
 
@@ -679,7 +698,7 @@ function setupChatPanel() {
       btnVoice.setAttribute('aria-label', 'Start voice input');
       if(error === "not allowed"){
         appendSystemMsg("Microphone access denied. Allow it in Chrome settings and try again.");
-        announce('Microphone unavailable.', 'assertive');
+        safeAnnounce('Microphone unavailable.', 'assertive');
       } else if (error && error !== "no-speech"){
         appendSystemMsg("Voice input error: " + error);
       }
@@ -698,7 +717,7 @@ function setupChatPanel() {
       voiceStatus.classList.remove('hidden');
       voiceTranscript.textContent = '';
       startListening();
-      announce('Microphone ready.', 'assertive');
+      safeAnnounce('Microphone ready.', 'assertive');
     }
   });
 }
@@ -724,7 +743,7 @@ async function sendQuestion() {
 
   const typing = appendTyping();
   chatHistory.push({ role: 'user', content: question });
-  announce('Answering your question.', 'polite');
+  safeAnnounce('Answering your question.', 'polite');
 
   try {
     const { answer, sourceText, sourceXPath } = await answerQuestion(question, pageData, chatHistory);
@@ -739,10 +758,15 @@ async function sendQuestion() {
     });
 
     if (chatHistory.length >= 20) chatHistory = chatHistory.slice(-20);
-    if (_ttsEnabled){ speak(answer, { interrupt: true })}
-    else {
-      writeLiveRegion(answer);
-    };
+    if (_ttsEnabled) {
+      _answerRecentlySpoken = true;
+      speak(answer, { interrupt: true });
+      setTimeout(() => { _answerRecentlySpoken = false; }, 8000);
+    } else {
+      _answerRecentlySpoken = true;
+      announceToSR(answer);
+      setTimeout(() => { _answerRecentlySpoken = false; }, 8000);
+    }
 
     saveTabState(currentTabId, {
       url: pageData?.url,
@@ -754,11 +778,11 @@ async function sendQuestion() {
   } catch (err) {
     typing.remove();
     appendMsg('assistant', 'Sorry, something went wrong answering that question.');
-    announce('Could not find an answer on this page.', 'assertive');
+    safeAnnounce('Could not find an answer on this page.', 'assertive');
   }
 }
 
-function appendMsg(role, text, sourceText, sourceXPath) {
+function appendMsg(role, text, sourceText, sourceXPath, { live = true } = {}) {
   const msg = document.createElement('div');
   msg.className = role === 'user'
     ? 'flex justify-end'
@@ -785,6 +809,15 @@ function appendMsg(role, text, sourceText, sourceXPath) {
   msg.appendChild(bubble);
   chatLog.appendChild(msg);
   chatLog.scrollTop = chatLog.scrollHeight;
+
+  // SR mode: move focus to the answer bubble so JAWS/NVDA/VoiceOver
+  // announce it natively through their own reading engine.
+  // Only for live messages — not history restores, which would cause rapid
+  // focus thrashing across all past bubbles on every tab switch.
+  if (role === 'assistant' && !_ttsEnabled && live) {
+    bubble.setAttribute('tabindex', '-1');
+    setTimeout(() => bubble.focus(), 100);
+  }
 }
 
 function appendTyping() {
@@ -818,7 +851,7 @@ function renderNavPanel(silent = false) {
   const ieCount = (pageData.interactiveElements || []).length;
   const linkCount = (pageData.mainContentLinks || pageData.links || []).length;
  if(!silent){
-   announce(
+   safeAnnounce(
     `Page map ready. ${actionCount} key action${actionCount !== 1 ? 's' : ''}, ${formCount} form${formCount !== 1 ? 's' : ''}, ${contactCount} contact detail${contactCount !== 1 ? 's' : ''}, ${ieCount} interactive element${ieCount !== 1 ? 's' : ''}, ${linkCount} content link${linkCount !== 1 ? 's' : ''}.`,
     'assertive'
   )
@@ -942,7 +975,7 @@ function renderNavPanel(silent = false) {
       btn.setAttribute('aria-label', item.text);
       btn.addEventListener('click', () => {
         chrome.runtime.sendMessage({ target: 'content', type: 'ACTIVATE_ELEMENT', id: item.id, text: item.text });
-        announce(`Opening ${item.text}`);
+        safeAnnounce(`Opening ${item.text}`);
       });
       return btn;
     }
@@ -1110,13 +1143,13 @@ function jumpToXPath(xpath) {
     (resp) => {
       if (chrome.runtime.lastError) {
         console.error('[ScreenAgent] jumpToXPath relay error:', chrome.runtime.lastError.message, '\nxpath:', xpath);
-        announce('Could not navigate to that section.', 'assertive');
+        safeAnnounce('Could not navigate to that section.', 'assertive');
         return;
       }
       console.log('[ScreenAgent] SCROLL_TO_XPATH resp:', resp, '\nxpath:', xpath);
-      if (resp?.ok) announce('Navigating to section.', 'polite');
+      if (resp?.ok) safeAnnounce('Navigating to section.', 'polite');
       if (!resp?.ok) {
-        announce('Could not navigate to that section.', 'assertive');
+        safeAnnounce('Could not navigate to that section.', 'assertive');
       }
     }
   )
@@ -1255,7 +1288,7 @@ function restoreChatHistory(history) {
   chatLog.innerHTML = '';
   if (!history || history.length === 0) return;
   history.forEach((msg) => {
-    appendMsg(msg.role, msg.content, msg.sourceText, msg.sourceXPath);
+    appendMsg(msg.role, msg.content, msg.sourceText, msg.sourceXPath, { live: false });
   });
   chatLog.scrollTop = chatLog.scrollHeight;
 }
@@ -1323,7 +1356,7 @@ async function handlePageUpdated(nextPageData, { fromCache = false, shouldSpeak 
     _lastRenderedSignature = getPageSignature(pageData);
     renderOutline({ shouldSpeak });
     renderNavPanel(true);
-    announce('Page refreshed.');
+    safeAnnounce('Page refreshed.');
   });
 }
 

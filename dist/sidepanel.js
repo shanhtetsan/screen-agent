@@ -19790,8 +19790,8 @@ OUTLINE:
 var SYSTEM_QA = `You are Screen Agent, an accessibility assistant for blind and low-vision users.
 Answer questions about a web page concisely and accurately, grounded in the provided page sections.
 If the answer is not in the provided sections, say so clearly.
-Cite the section number like [1] when referencing content.
-Keep answers under 80 words.`;
+Do not include citation markers like [1] or [2] — your answer will be read aloud and they sound like noise.
+Keep answers under 80 words. Write in plain, natural sentences.`;
 function buildOutlinePrompt(pageData) {
 	const headingLines = pageData.headings.slice(0, 20).map((h) => `${"  ".repeat(h.level - 1)}H${h.level}: ${h.text}`).join("\n");
 	return `Page title: ${pageData.title}\nURL: ${pageData.url}\n\nHeadings:\n${headingLines}\n\nFirst 800 chars of main content:\n${pageData.gistText.slice(0, 800)}`;
@@ -19809,16 +19809,38 @@ function heuristicOutline(pageData) {
 function retrieveSegments(query, segments, topK) {
 	if (!segments || segments.length === 0) return [];
 	const qWords = tokenize(query);
-	const scored = segments.map((seg) => {
+	const scored = segments.map((seg, idx) => {
 		const sWords = tokenize(seg.text);
 		const overlap = qWords.filter((w) => sWords.includes(w)).length;
 		return {
 			...seg,
-			score: overlap
+			score: overlap,
+			idx
 		};
 	});
-	scored.sort((a, b) => b.score - a.score);
-	return scored.slice(0, topK);
+	const sorted = [...scored].sort((a, b) => b.score - a.score);
+	const topMatches = sorted.slice(0, Math.ceil(topK / 2));
+	const included = /* @__PURE__ */ new Set();
+	const result = [];
+	for (const match of topMatches) {
+		if (!included.has(match.idx)) {
+			included.add(match.idx);
+			result.push(match);
+		}
+		for (let offset = 1; offset <= 2; offset++) {
+			const neighbour = scored[match.idx + offset];
+			if (neighbour && !included.has(neighbour.idx)) {
+				included.add(neighbour.idx);
+				result.push(neighbour);
+			}
+		}
+		if (result.length >= topK) break;
+	}
+	for (const seg of sorted) {
+		if (result.length >= topK) break;
+		if (!included.has(seg.idx)) result.push(seg);
+	}
+	return result.slice(0, topK);
 }
 var STOP_WORDS = new Set([
 	"the",
@@ -19924,6 +19946,28 @@ function stopListening() {
 }
 //#endregion
 //#region src/ui/sidepanel.js
+function safeAnnounce(msg, priority) {
+	if (!_ttsEnabled) return;
+	if (_answerRecentlySpoken) return;
+	announce(msg, priority);
+}
+function announceToSR(text) {
+	if (!text) return;
+	let region = document.getElementById("sa-panel-live");
+	if (!region) {
+		region = document.createElement("div");
+		region.id = "sa-panel-live";
+		region.setAttribute("role", "status");
+		region.setAttribute("aria-live", "assertive");
+		region.setAttribute("aria-atomic", "true");
+		region.style.cssText = "position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0;padding:0;margin:0;";
+		document.body.appendChild(region);
+	}
+	region.textContent = "";
+	setTimeout(() => {
+		region.textContent = text;
+	}, 50);
+}
 var $ = (id) => document.getElementById(id);
 var modelBadge = $("model-badge");
 var modelStatus = $("model-status");
@@ -19951,6 +19995,7 @@ var _lastOutlineLines = [];
 var _lastGistLine = "";
 var _ttsEnabled = true;
 var _outlineFromLLM = false;
+var _answerRecentlySpoken = false;
 var ANALYSIS_TIMEOUT_MS = 8e3;
 function setupTTSControls() {
 	const btnPause = document.getElementById("btn-tts-pause");
@@ -19974,7 +20019,7 @@ function setupTTSControls() {
 	document.getElementById("btn-tts-stop")?.addEventListener("click", () => {
 		stop();
 		syncPauseBtn();
-		announce("Stopped.", "assertive");
+		safeAnnounce("Stopped.", "assertive");
 	});
 	btnPause.addEventListener("click", () => {
 		if (!isPaused() && !isSpeaking()) {
@@ -20224,18 +20269,6 @@ function initNormalPanel() {
 	setupTTSControls();
 	setupChatPanel();
 	startModelLoad();
-	chrome.storage.local.get("srMode", (result) => {
-		if (result.srMode) {
-			_ttsEnabled = false;
-			const btnSRMode = document.getElementById("btn-sr-mode");
-			if (btnSRMode) {
-				btnSRMode.classList.add("bg-violet-600", "text-white", "border-violet-600");
-				btnSRMode.classList.remove("text-slate-400", "hover:bg-violet-950", "hover:text-violet-400");
-				btnSRMode.setAttribute("aria-label", "Enable Screen Agent voice");
-				setTimeout(() => announce("Screen reader mode on. Screen Agent voice disabled.", "assertive"), 300);
-			}
-		}
-	});
 	chrome.tabs.query({
 		active: true,
 		currentWindow: true
@@ -20291,7 +20324,7 @@ function initNormalPanel() {
 					restoreOutline(saved);
 					restoreChatHistory(saved.chatHistory);
 					renderNavPanel(true);
-					if (_ttsEnabled) speak("Welcome back. This page was analyzed earlier. Your previous conversation is here.");
+					if (_ttsEnabled && !_answerRecentlySpoken) speak("Welcome back. This page was analyzed earlier. Your previous conversation is here.");
 				} else {
 					chatHistory = [];
 					_lastGistLine = "";
@@ -20300,7 +20333,7 @@ function initNormalPanel() {
 					clearChat();
 					_lastRenderedSignature = null;
 					pageData = null;
-					announce("New page detected.", "polite");
+					safeAnnounce("New page detected.", "polite");
 					requestCurrentPageAnalysis({ silent: true });
 				}
 			});
@@ -20447,8 +20480,8 @@ async function renderOutline({ shouldSpeak = true } = {}) {
 		outlineLines,
 		gistLine
 	});
-	if (shouldSpeak) if (_ttsEnabled) speak(gistLine || pageData?.title || "Page ready.", { interrupt: true });
-	else writeLiveRegion(gistLine || pageData?.title || "Page ready.");
+	if (shouldSpeak && !_answerRecentlySpoken) if (_ttsEnabled) speak(gistLine || pageData?.title || "Page ready.", { interrupt: true });
+	else announceToSR(gistLine || pageData?.title || "Page ready.");
 }
 function setupChatPanel() {
 	btnSend.addEventListener("click", sendQuestion);
@@ -20474,7 +20507,7 @@ function setupChatPanel() {
 		btnVoice.setAttribute("aria-label", "Start voice input");
 		if (error === "not allowed") {
 			appendSystemMsg("Microphone access denied. Allow it in Chrome settings and try again.");
-			announce("Microphone unavailable.", "assertive");
+			safeAnnounce("Microphone unavailable.", "assertive");
 		} else if (error && error !== "no-speech") appendSystemMsg("Voice input error: " + error);
 	});
 	btnVoice.addEventListener("click", () => {
@@ -20489,7 +20522,7 @@ function setupChatPanel() {
 			voiceStatus.classList.remove("hidden");
 			voiceTranscript.textContent = "";
 			startListening();
-			announce("Microphone ready.", "assertive");
+			safeAnnounce("Microphone ready.", "assertive");
 		}
 	});
 }
@@ -20512,7 +20545,7 @@ async function sendQuestion() {
 		role: "user",
 		content: question
 	});
-	announce("Answering your question.", "polite");
+	safeAnnounce("Answering your question.", "polite");
 	try {
 		const { answer, sourceText, sourceXPath } = await answerQuestion(question, pageData, chatHistory);
 		typing.remove();
@@ -20524,8 +20557,19 @@ async function sendQuestion() {
 			sourceXPath
 		});
 		if (chatHistory.length >= 20) chatHistory = chatHistory.slice(-20);
-		if (_ttsEnabled) speak(answer, { interrupt: true });
-		else writeLiveRegion(answer);
+		if (_ttsEnabled) {
+			_answerRecentlySpoken = true;
+			speak(answer, { interrupt: true });
+			setTimeout(() => {
+				_answerRecentlySpoken = false;
+			}, 8e3);
+		} else {
+			_answerRecentlySpoken = true;
+			announceToSR(answer);
+			setTimeout(() => {
+				_answerRecentlySpoken = false;
+			}, 8e3);
+		}
 		saveTabState(currentTabId, {
 			url: pageData?.url,
 			pageData,
@@ -20536,10 +20580,10 @@ async function sendQuestion() {
 	} catch (err) {
 		typing.remove();
 		appendMsg("assistant", "Sorry, something went wrong answering that question.");
-		announce("Could not find an answer on this page.", "assertive");
+		safeAnnounce("Could not find an answer on this page.", "assertive");
 	}
 }
-function appendMsg(role, text, sourceText, sourceXPath) {
+function appendMsg(role, text, sourceText, sourceXPath, { live = true } = {}) {
 	const msg = document.createElement("div");
 	msg.className = role === "user" ? "flex justify-end" : "flex justify-start";
 	const bubble = document.createElement("div");
@@ -20561,6 +20605,10 @@ function appendMsg(role, text, sourceText, sourceXPath) {
 	msg.appendChild(bubble);
 	chatLog.appendChild(msg);
 	chatLog.scrollTop = chatLog.scrollHeight;
+	if (role === "assistant" && !_ttsEnabled && live) {
+		bubble.setAttribute("tabindex", "-1");
+		setTimeout(() => bubble.focus(), 100);
+	}
 }
 function appendTyping() {
 	const msg = document.createElement("div");
@@ -20588,7 +20636,7 @@ function renderNavPanel(silent = false) {
 	const contactCount = pageData.contactInfo ? pageData.contactInfo.emails.length + pageData.contactInfo.phones.length : 0;
 	const ieCount = (pageData.interactiveElements || []).length;
 	const linkCount = (pageData.mainContentLinks || pageData.links || []).length;
-	if (!silent) announce(`Page map ready. ${actionCount} key action${actionCount !== 1 ? "s" : ""}, ${formCount} form${formCount !== 1 ? "s" : ""}, ${contactCount} contact detail${contactCount !== 1 ? "s" : ""}, ${ieCount} interactive element${ieCount !== 1 ? "s" : ""}, ${linkCount} content link${linkCount !== 1 ? "s" : ""}.`, "assertive");
+	if (!silent) safeAnnounce(`Page map ready. ${actionCount} key action${actionCount !== 1 ? "s" : ""}, ${formCount} form${formCount !== 1 ? "s" : ""}, ${contactCount} contact detail${contactCount !== 1 ? "s" : ""}, ${ieCount} interactive element${ieCount !== 1 ? "s" : ""}, ${linkCount} content link${linkCount !== 1 ? "s" : ""}.`, "assertive");
 	function makeSection(title) {
 		const el = document.createElement("div");
 		el.className = "text-xs font-semibold text-slate-400 uppercase tracking-widest mt-3 mb-1.5 first:mt-0";
@@ -20709,7 +20757,7 @@ function renderNavPanel(silent = false) {
 					id: item.id,
 					text: item.text
 				});
-				announce(`Opening ${item.text}`);
+				safeAnnounce(`Opening ${item.text}`);
 			});
 			return btn;
 		}
@@ -20882,23 +20930,16 @@ function jumpToXPath(xpath) {
 	}, (resp) => {
 		if (chrome.runtime.lastError) {
 			console.error("[ScreenAgent] jumpToXPath relay error:", chrome.runtime.lastError.message, "\nxpath:", xpath);
-			announce("Could not navigate to that section.", "assertive");
+			safeAnnounce("Could not navigate to that section.", "assertive");
 			return;
 		}
 		console.log("[ScreenAgent] SCROLL_TO_XPATH resp:", resp, "\nxpath:", xpath);
-		if (resp?.ok) announce("Navigating to section.", "polite");
-		if (!resp?.ok) announce("Could not navigate to that section.", "assertive");
+		if (resp?.ok) safeAnnounce("Navigating to section.", "polite");
+		if (!resp?.ok) safeAnnounce("Could not navigate to that section.", "assertive");
 	});
 }
 function escHtml(str) {
 	return String(str).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
-}
-function writeLiveRegion(text) {
-	chrome.runtime.sendMessage({
-		target: "content",
-		type: "WRITE_LIVE_REGION",
-		text
-	}).catch(() => {});
 }
 function isExternalLink(href) {
 	try {
@@ -21012,7 +21053,7 @@ function restoreChatHistory(history) {
 	chatLog.innerHTML = "";
 	if (!history || history.length === 0) return;
 	history.forEach((msg) => {
-		appendMsg(msg.role, msg.content, msg.sourceText, msg.sourceXPath);
+		appendMsg(msg.role, msg.content, msg.sourceText, msg.sourceXPath, { live: false });
 	});
 	chatLog.scrollTop = chatLog.scrollHeight;
 }
@@ -21068,7 +21109,7 @@ async function handlePageUpdated(nextPageData, { fromCache = false, shouldSpeak 
 		_lastRenderedSignature = getPageSignature(pageData);
 		renderOutline({ shouldSpeak });
 		renderNavPanel(true);
-		announce("Page refreshed.");
+		safeAnnounce("Page refreshed.");
 	});
 }
 function requestCurrentPageAnalysis({ silent = false } = {}) {

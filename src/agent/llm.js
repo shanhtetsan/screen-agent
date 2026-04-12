@@ -278,8 +278,8 @@ OUTLINE:
 const SYSTEM_QA = `You are Screen Agent, an accessibility assistant for blind and low-vision users.
 Answer questions about a web page concisely and accurately, grounded in the provided page sections.
 If the answer is not in the provided sections, say so clearly.
-Cite the section number like [1] when referencing content.
-Keep answers under 80 words.`;
+Do not include citation markers like [1] or [2] — your answer will be read aloud and they sound like noise.
+Keep answers under 80 words. Write in plain, natural sentences.`;
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -310,18 +310,46 @@ function heuristicOutline(pageData) {
 function retrieveSegments(query, segments, topK) {
   if (!segments || segments.length === 0) return [];
   const qWords = tokenize(query);
-  const scored = segments.map(seg => {
+  const scored = segments.map((seg, idx) => {
     const sWords = tokenize(seg.text);
     const overlap = qWords.filter(w => sWords.includes(w)).length;
-    return { ...seg, score: overlap };
+    return { ...seg, score: overlap, idx };
   });
-  scored.sort((a, b) => b.score - a.score);
-  return scored.slice(0, topK);
-}
 
-// function tokenize(str) {
-//   return str.toLowerCase().replace(/[^a-z0-9\s]/g, '').split(/\s+/).filter(Boolean);
-// }
+  // Sort by score to find best matches
+  const sorted = [...scored].sort((a, b) => b.score - a.score);
+  const topMatches = sorted.slice(0, Math.ceil(topK / 2));
+
+  // For each top match, also pull the 2 segments that follow it positionally.
+  // This ensures bullet-point lists travel with their heading — the heading
+  // scores high on keyword overlap but the bullets contain the actual content.
+  const included = new Set();
+  const result = [];
+
+  for (const match of topMatches) {
+    if (!included.has(match.idx)) {
+      included.add(match.idx);
+      result.push(match);
+    }
+    // Pull up to 2 positional neighbours after the match
+    for (let offset = 1; offset <= 2; offset++) {
+      const neighbour = scored[match.idx + offset];
+      if (neighbour && !included.has(neighbour.idx)) {
+        included.add(neighbour.idx);
+        result.push(neighbour);
+      }
+    }
+    if (result.length >= topK) break;
+  }
+
+  // Fill remaining slots with next-best scored segments not yet included
+  for (const seg of sorted) {
+    if (result.length >= topK) break;
+    if (!included.has(seg.idx)) result.push(seg);
+  }
+
+  return result.slice(0, topK);
+}
 
 const STOP_WORDS = new Set([
   'the','a','an','is','are','was','were','it','this','that',
