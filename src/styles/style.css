@@ -1,65 +1,858 @@
 @import "tailwindcss";
 
-/* ── Dark theme tokens ────────────────────────────────────────────────────── */
+/* ── Theme tokens — dark (default) ───────────────────────────────────────── */
 :root {
+  --bg:              #0a0a0a;
+  --bg2:             #111111;
+  --bg3:             #1a1a1a;
+  --text:            #ffffff;
+  --text2:           #888888;
+  --border:          #222222;
+  --accent:          #00ff88;
+  --send-btn:        #ffffff;
+  --send-btn-text:   #000000;
+  --user-bubble:     #ffffff;
+  --user-bubble-text:#000000;
+
+  /* Legacy aliases — kept for compatibility with JS-generated Tailwind classes */
   --bg-primary:   #191919;
   --bg-surface:   #222222;
   --bg-input:     #2a2a2a;
-  --border:       #333333;
-  --text-primary: #f1f5f9;
-  --text-muted:   #94a3b8;
-  --accent:       #7c3aed;
-  --accent-hover: #6d28d9;
+  --text-primary: var(--text);
+  --text-muted:   var(--text2);
+  --accent-violet: #7c3aed;
+  --accent-hover:  #6d28d9;
 }
 
-/* Panel visibility — controlled by popup.js adding/removing .active */
-.panel { display: none; }
-.panel.active { display: flex; }
+/* ── Theme tokens — light ─────────────────────────────────────────────────── */
+[data-theme="light"] {
+  --bg:              #fafafa;
+  --bg2:             #ffffff;
+  --bg3:             #f5f5f5;
+  --text:            #111111;
+  --text2:           #888888;
+  --border:          #e5e5e5;
+  --accent:          #111111;
+  --send-btn:        #111111;
+  --send-btn-text:   #ffffff;
+  --user-bubble:     #111111;
+  --user-bubble-text:#ffffff;
 
-/* Tab active state */
-.tab { background: none; border: none; cursor: pointer; }
-.tab.active { color: #7c3aed; border-bottom-color: #7c3aed; }
+  /* Legacy aliases */
+  --bg-primary:   var(--bg3);
+  --bg-surface:   var(--bg2);
+  --bg-input:     var(--bg);
+  --text-primary: var(--text);
+  --text-muted:   var(--text2);
+}
 
-/* Focus state for accessibility */
+/* ── Base ─────────────────────────────────────────────────────────────────── */
+body {
+  background: var(--bg);
+  color: var(--text);
+  font-family: 'Inter', sans-serif;
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  overflow: hidden;
+}
+
+#normal-panel {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  overflow: hidden;
+  background: var(--bg);
+  color: var(--text);
+}
+
+#panel-content {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  overflow: hidden;
+}
+
+/* ── Tab bar ──────────────────────────────────────────────────────────────── */
+.tab-bar {
+  display: flex;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg);
+  flex-shrink: 0;
+}
+
+.tab {
+  flex: 1;
+  padding: 0.45rem 0.5rem;
+  font-size: 0.6rem;
+  font-weight: 600;
+  font-family: 'IBM Plex Mono', monospace;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: var(--text2);
+  background: transparent;
+  border: none;
+  border-bottom: 2px solid transparent;
+  cursor: pointer;
+  transition: color 0.15s, border-color 0.15s;
+}
+
+.tab:hover {
+  color: var(--text);
+}
+
+.tab.active,
+.tab[aria-selected="true"] {
+  color: var(--text);
+  border-bottom-color: var(--accent);
+}
+
+.tab:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+/* ── Header ───────────────────────────────────────────────────────────────── */
+#main-header {
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+  padding: 0.5rem 0.625rem;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg);
+  flex-shrink: 0;
+}
+
+#agent-name {
+  flex: 1;
+  font-size: 0.75rem;
+  font-weight: 600;
+  font-family: 'IBM Plex Mono', monospace;
+  color: var(--text);
+  white-space: nowrap;
+  margin-left: 0.25rem;
+}
+
+#model-badge {
+  font-size: 0.6rem;
+  padding: 0.15rem 0.45rem;
+  border-radius: 9999px;
+  border: 1px solid var(--border);
+  color: var(--text2);
+  background: var(--bg2);
+  font-family: 'IBM Plex Mono', monospace;
+  white-space: nowrap;
+}
+
+#btn-settings,
+#btn-sr-mode {
+  width: 1.875rem;
+  height: 1.875rem;
+  border-radius: 0.4rem;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  cursor: pointer;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text2);
+  transition: color 0.15s, border-color 0.15s, background 0.15s;
+}
+
+#btn-settings:hover {
+  color: var(--text);
+  border-color: var(--text2);
+}
+
+#btn-sr-mode:hover {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
+/* SR mode active state — set by JS via classList */
+#btn-sr-mode.bg-violet-600 {
+  background: var(--accent) !important;
+  color: var(--bg) !important;
+  border-color: var(--accent) !important;
+}
+
+/* ── Model load progress ──────────────────────────────────────────────────── */
+#model-status {
+  padding: 0.5rem 0.75rem;
+  background: var(--bg2);
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+
+#model-status.hidden { display: none; }
+
+.model-status-row {
+  display: flex;
+  justify-content: space-between;
+  font-size: 0.65rem;
+  color: var(--text2);
+  font-family: 'IBM Plex Mono', monospace;
+  margin-bottom: 0.375rem;
+}
+
+.model-progress-track {
+  height: 2px;
+  background: var(--border);
+  border-radius: 9999px;
+  overflow: hidden;
+}
+
+#progress-fill {
+  height: 100%;
+  background: var(--accent);
+  border-radius: 9999px;
+  transition: width 0.3s ease;
+}
+
+/* ── Main scroll ──────────────────────────────────────────────────────────── */
+#main-scroll {
+  flex: 1;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+/* ── Panel visibility ─────────────────────────────────────────────────────── */
+.panel {
+  display: none;
+  flex-direction: column;
+  flex: 1;
+}
+
+.panel.active {
+  display: flex;
+}
+
+/* Page-map panel scrolls its own content */
+#panel-page-map.active {
+  overflow-y: auto;
+}
+
+/* Q&A panel: chat-log scrolls, voice-status pins above input-bar */
+#panel-qa.active {
+  overflow: hidden;
+}
+
+/* ── Idle state ───────────────────────────────────────────────────────────── */
+#page-map-empty {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 2.5rem 1.5rem;
+  text-align: center;
+  gap: 0.75rem;
+  min-height: 260px;
+}
+
+#idle-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+/* Subtle border makes the logo visible on dark background */
+#idle-state svg {
+  border-radius: 14px;
+  box-shadow: 0 0 0 1px var(--border);
+}
+
+#idle-name {
+  font-size: 0.9rem;
+  font-weight: 600;
+  font-family: 'IBM Plex Mono', monospace;
+  color: var(--text);
+}
+
+#idle-tagline {
+  font-size: 0.75rem;
+  color: var(--text2);
+  line-height: 1.5;
+}
+
+/* ── Page map content ─────────────────────────────────────────────────────── */
+#panel-page-map {
+  padding: 0;
+}
+
+#page-map-content {
+  padding: 0.5rem 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+}
+
+/* ─ Gist / summary card: plain left-bordered text (JS generates bg-violet-950) */
+#page-map-content > div[class*="bg-violet-950"] {
+  background: transparent !important;
+  border: none !important;
+  border-left: 2px solid var(--accent) !important;
+  border-radius: 0 !important;
+  padding: 0.25rem 0.75rem 0.5rem !important;
+  margin: 0.25rem 0 0.5rem !important;
+}
+
+/* "PAGE SUMMARY" label inside gist card */
+#page-map-content [class*="text-violet-500"][class*="uppercase"] {
+  color: var(--text2) !important;
+  font-size: 10px !important;
+  letter-spacing: 0.07em !important;
+  opacity: 0.7;
+}
+
+/* Gist card body text */
+#page-map-content > div[class*="bg-violet-950"] > span,
+#page-map-content > div[class*="bg-violet-950"] {
+  color: var(--text) !important;
+  font-size: 0.8rem !important;
+  line-height: 1.5 !important;
+}
+
+/* ─ Outline items: simple rows with left accent on hover */
+#page-map-content [role="button"][data-level] {
+  border-radius: 0 !important;
+  border: none !important;
+  border-left: 2px solid transparent !important;
+  padding: 0.3rem 0.75rem !important;
+  background: transparent !important;
+  transition: background 0.1s, border-color 0.1s !important;
+}
+
+#page-map-content [role="button"][data-level]:hover {
+  background: var(--bg2) !important;
+  border-left-color: var(--accent) !important;
+}
+
+#page-map-content [role="button"][data-level]:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+/* Hide violet dot bullets */
+#page-map-content [role="button"] > span[class*="bg-violet-500"] {
+  display: none !important;
+}
+
+/* Outline item text */
+#page-map-content [role="button"] > span[class*="text-slate-200"],
+#page-map-content [role="button"] > span[class*="text-sm"] {
+  color: var(--text) !important;
+  font-size: 0.78rem !important;
+}
+
+/* Indent level 2 / 3 */
+#page-map-content [role="button"][data-level="2"] {
+  padding-left: 1.25rem !important;
+}
+#page-map-content [role="button"][data-level="3"] {
+  padding-left: 2rem !important;
+}
+
+/* ── Page map details (renderNavPanel output) ─────────────────────────────── */
+
+/* Remove the "Quick Access" divider border and its label */
+#page-map-details > .pt-2.border-t {
+  border-top: none !important;
+  padding-top: 0 !important;
+}
+#page-map-details > .pt-2.border-t > div {
+  display: none !important;
+}
+
+/* ─ Section labels: makeSection() generates role="heading" aria-level="3" */
+#page-map-details [role="heading"][aria-level="3"] {
+  font-size: 10px !important;
+  font-weight: 500 !important;
+  color: var(--text2) !important;
+  opacity: 0.6 !important;
+  letter-spacing: 0.07em !important;
+  margin: 0.625rem 0 0.125rem !important;
+  padding: 0 0.75rem !important;
+  text-transform: uppercase;
+}
+
+/* Interactive elements section headers (text-[10px] uppercase) */
+#page-map-details div[class*="text-\[10px\]"][class*="uppercase"] {
+  font-size: 10px !important;
+  color: var(--text2) !important;
+  opacity: 0.6 !important;
+  padding: 0 0.75rem !important;
+  margin-bottom: 0.125rem !important;
+}
+
+/* ─ Chips → plain list rows (Key Actions, Nav chips, Landmarks, Headings) */
+
+/* Chip containers: flex-wrap → flex-col */
+#page-map-details .flex.flex-wrap {
+  flex-direction: column !important;
+  flex-wrap: nowrap !important;
+  gap: 0 !important;
+}
+
+/* All chip buttons */
+#page-map-details button.nav-chip,
+#page-map-details button[class*="rounded-full"] {
+  display: block !important;
+  background: transparent !important;
+  border: none !important;
+  border-left: 2px solid transparent !important;
+  border-radius: 0 !important;
+  padding: 0.3rem 0.75rem !important;
+  text-align: left !important;
+  width: 100% !important;
+  color: var(--text) !important;
+  font-size: 0.78rem !important;
+  font-weight: 400 !important;
+  white-space: normal !important;
+  cursor: pointer;
+  transition: background 0.1s, border-color 0.1s !important;
+}
+
+#page-map-details button.nav-chip:hover,
+#page-map-details button[class*="rounded-full"]:hover {
+  background: var(--bg2) !important;
+  border-left-color: var(--accent) !important;
+  color: var(--text) !important;
+}
+
+#page-map-details button.nav-chip:focus-visible,
+#page-map-details button[class*="rounded-full"]:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+/* ─ Content links: hide domain URL span, hide violet dot, clean up style */
+#page-map-details [role="link"] {
+  border-radius: 0 !important;
+  border: none !important;
+  border-left: 2px solid transparent !important;
+  padding: 0.3rem 0.75rem !important;
+  gap: 0 !important;
+}
+
+#page-map-details [role="link"]:hover {
+  background: var(--bg2) !important;
+  border-left-color: var(--accent) !important;
+}
+
+#page-map-details [role="link"]:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+/* Hide the small violet dot bullet (first span, aria-hidden) */
+#page-map-details [role="link"] > span:first-child[aria-hidden="true"] {
+  display: none !important;
+}
+
+/* Hide the domain hostname (last span, aria-hidden, has max-w-[120px]) */
+#page-map-details [role="link"] > span[aria-hidden="true"]:last-child,
+#page-map-details [role="link"] > span[class*="max-w-\[120px\]"] {
+  display: none !important;
+}
+
+/* Link text */
+#page-map-details [role="link"] > span[class*="text-slate-200"],
+#page-map-details [role="link"] > span[class*="flex-1"] {
+  color: var(--text) !important;
+  font-size: 0.78rem !important;
+}
+
+/* ─ show-all-toggle inside chip groups */
+#page-map-details .show-all-toggle {
+  padding: 0.3rem 0.75rem !important;
+  font-size: 0.7rem !important;
+  color: var(--text2) !important;
+}
+
+/* ─ Forms, Contact, Empty notes */
+#page-map-details p.text-xs.text-slate-400.italic {
+  padding: 0.15rem 0.75rem;
+  font-size: 0.72rem;
+  color: var(--text2) !important;
+  font-style: italic;
+}
+
+/* ─ Margin between groups */
+#page-map-details .mb-4 {
+  margin-bottom: 0.25rem !important;
+}
+
+/* ── Q&A chat log ─────────────────────────────────────────────────────────── */
+#panel-qa {
+  padding: 0;
+}
+
+#chat-log {
+  flex: 1;
+  overflow-y: auto;
+  padding: 0.625rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+/* Override JS-generated user bubble (bg-violet-600) */
+#chat-log [class*="bg-violet-600"] {
+  background: var(--user-bubble) !important;
+  color: var(--user-bubble-text) !important;
+}
+
+/* Override JS-generated assistant bubble (bg-[#2a2a2a]) */
+#chat-log [class*="bg-\[#2a2a2a\]"] {
+  background: var(--bg2) !important;
+  color: var(--text) !important;
+}
+
+/* Citation links inside bubbles */
+#chat-log [class*="text-violet-400"] {
+  color: var(--accent) !important;
+}
+
+/* Typing indicator bubble */
+#chat-log .typing-dot {
+  background: var(--text2);
+}
+
+/* Voice status bar */
+#voice-status {
+  padding: 0.3rem 0.75rem;
+  border-top: 1px solid var(--border);
+  font-size: 0.7rem;
+  color: var(--text2);
+  background: var(--bg);
+}
+
+#voice-status.hidden { display: none; }
+
+/* ── Input bar ────────────────────────────────────────────────────────────── */
+#input-bar {
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+  padding: 0.5rem 0.625rem;
+  border-top: 1px solid var(--border);
+  background: var(--bg);
+  flex-shrink: 0;
+}
+
+#chat-input {
+  flex: 1;
+  background: var(--bg2);
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+  font-size: 0.8rem;
+  color: var(--text);
+  padding: 0 0.75rem;
+  outline: none;
+  height: 2.125rem;
+  font-family: 'Inter', sans-serif;
+  transition: border-color 0.15s;
+}
+
+#chat-input::placeholder { color: var(--text2); }
+
+#chat-input:focus {
+  border-color: var(--accent);
+}
+
+#btn-voice,
+#btn-send {
+  width: 2.125rem;
+  height: 2.125rem;
+  border-radius: 0.5rem;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  cursor: pointer;
+  border: 1px solid var(--border);
+  transition: opacity 0.15s, border-color 0.15s, color 0.15s;
+}
+
+#btn-voice {
+  background: var(--bg2);
+  color: var(--text2);
+}
+
+#btn-voice:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+/* Active listening state — JS adds bg-red-500 */
+#btn-voice[class*="bg-red-500"] {
+  background: #dc2626 !important;
+  color: #fff !important;
+  border-color: #dc2626 !important;
+}
+
+#btn-send {
+  background: var(--send-btn);
+  color: var(--send-btn-text);
+  border-color: var(--send-btn);
+}
+
+#btn-send:hover { opacity: 0.85; }
+
+/* ── Settings panel ───────────────────────────────────────────────────────── */
+#settings-panel {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  overflow: hidden;
+  background: var(--bg);
+  color: var(--text);
+}
+
+.settings-header {
+  display: flex;
+  align-items: center;
+  gap: 0.625rem;
+  padding: 0.625rem 0.75rem;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg);
+  flex-shrink: 0;
+}
+
+#btn-settings-back {
+  width: 1.875rem;
+  height: 1.875rem;
+  border-radius: 0.4rem;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  cursor: pointer;
+  border: 1px solid var(--border);
+  background: var(--bg3);
+  color: var(--text2);
+  transition: color 0.15s, border-color 0.15s;
+}
+
+#btn-settings-back:hover {
+  color: var(--text);
+  border-color: var(--text2);
+}
+
+.settings-title {
+  font-size: 0.75rem;
+  font-weight: 600;
+  font-family: 'IBM Plex Mono', monospace;
+  color: var(--text);
+}
+
+.settings-body {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  overflow-y: auto;
+}
+
+.settings-section {
+  padding: 0.875rem 0.75rem;
+  border-bottom: 1px solid var(--border);
+}
+
+.settings-section-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.settings-label {
+  font-size: 10px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.07em;
+  color: var(--text2);
+  font-family: 'IBM Plex Mono', monospace;
+  margin-bottom: 0.5rem;
+}
+
+.settings-section-row .settings-label {
+  margin-bottom: 0;
+}
+
+.settings-value-label {
+  font-size: 0.65rem;
+  color: var(--text2);
+  font-family: 'IBM Plex Mono', monospace;
+}
+
+/* TTS controls row */
+#tts-controls {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin-top: 0.25rem;
+}
+
+#btn-tts-stop,
+#btn-tts-pause {
+  width: 1.875rem;
+  height: 1.875rem;
+  border-radius: 0.4rem;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  cursor: pointer;
+  border: 1px solid var(--border);
+  background: var(--bg3);
+  color: var(--text2);
+  transition: color 0.15s, border-color 0.15s, background 0.15s;
+}
+
+#btn-tts-stop:hover {
+  background: #200;
+  color: #f87171;
+  border-color: #f87171;
+}
+
+#btn-tts-pause:hover {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
+.tts-speed-slider {
+  flex: 1;
+  accent-color: var(--accent);
+  cursor: pointer;
+  height: 2px;
+}
+
+.tts-speed-label {
+  font-size: 0.65rem;
+  color: var(--text2);
+  min-width: 2rem;
+  text-align: right;
+  font-family: 'IBM Plex Mono', monospace;
+}
+
+.settings-action-btn {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.4rem 0.875rem;
+  border-radius: 0.4rem;
+  font-size: 0.75rem;
+  font-weight: 600;
+  font-family: 'IBM Plex Mono', monospace;
+  background: var(--bg3);
+  color: var(--text);
+  border: 1px solid var(--border);
+  cursor: pointer;
+  transition: border-color 0.15s;
+}
+
+.settings-action-btn:hover {
+  border-color: var(--text2);
+}
+
+.settings-radio-group {
+  display: flex;
+  gap: 1.5rem;
+}
+
+.settings-radio-label {
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+  font-size: 0.8rem;
+  color: var(--text);
+  cursor: pointer;
+}
+
+.settings-radio-label input[type="radio"] {
+  accent-color: var(--accent);
+}
+
+.settings-toggle-btn {
+  padding: 0.25rem 0.875rem;
+  border-radius: 9999px;
+  font-size: 0.65rem;
+  font-weight: 600;
+  font-family: 'IBM Plex Mono', monospace;
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s;
+}
+
+#btn-settings-sr[aria-pressed="true"] {
+  background: var(--accent);
+  color: var(--bg);
+  border: 1px solid var(--accent);
+}
+
+#btn-settings-sr[aria-pressed="false"] {
+  background: var(--bg3);
+  color: var(--text2);
+  border: 1px solid var(--border);
+}
+
+.settings-version {
+  padding: 1rem 0.75rem;
+  font-size: 0.65rem;
+  color: var(--text2);
+  font-family: 'IBM Plex Mono', monospace;
+}
+
+/* ── Stale banner (dynamically created by JS) ─────────────────────────────── */
+#stale-banner {
+  background: var(--bg2);
+  border-bottom: 1px solid var(--border);
+  font-size: 0.7rem;
+  color: var(--text2);
+}
+
+/* ── Focus state for accessibility ───────────────────────────────────────── */
 [role="button"]:focus-visible,
 button:focus-visible,
 [tabindex="0"]:focus-visible {
-  outline: 3px solid #7c3aed;
+  outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
 
-/* model-badge ready state — !important needed to override Tailwind's !-prefixed classes
-   applied by popup.js / sidepanel.js (e.g. !text-emerald-600 generates color: ... !important) */
+/* ── model-badge ready state ──────────────────────────────────────────────── */
 .model-badge.ready {
-  color: #34d399 !important;            /* emerald-400 — readable on dark */
-  border-color: #065f46 !important;     /* emerald-800 */
-  background-color: #022c22 !important; /* emerald-950 */
+  color: #34d399 !important;
+  border-color: #065f46 !important;
+  background-color: #022c22 !important;
 }
 
-/* Dark scrollbar */
-::-webkit-scrollbar { width: 6px; }
-::-webkit-scrollbar-track { background: #191919; }
-::-webkit-scrollbar-thumb { background: #333333; border-radius: 3px; }
-::-webkit-scrollbar-thumb:hover { background: #7c3aed; }
+/* ── Scrollbar ────────────────────────────────────────────────────────────── */
+::-webkit-scrollbar { width: 4px; }
+::-webkit-scrollbar-track { background: var(--bg); }
+::-webkit-scrollbar-thumb { background: var(--border); border-radius: 2px; }
+::-webkit-scrollbar-thumb:hover { background: var(--text2); }
 
-/* Typing animation dots */
+/* ── Typing animation dots ────────────────────────────────────────────────── */
 @keyframes bounce {
   0%, 60%, 100% { transform: translateY(0); }
   30% { transform: translateY(-4px); }
 }
+
 .typing-dot {
   width: 5px; height: 5px;
   border-radius: 50%;
-  background: #555555;
+  background: var(--border);
   animation: bounce 1.2s infinite;
 }
+
 .typing-dot:nth-child(2) { animation-delay: 0.2s; }
 .typing-dot:nth-child(3) { animation-delay: 0.4s; }
 
-/* Show-all toggle for secondary nav items */
+/* ── Show-all toggle (page map sections) ─────────────────────────────────── */
 .show-all-toggle {
   font-size: 0.65rem;
-  color: var(--text-muted, #94a3b8);
+  color: var(--text2);
   background: transparent;
   border: none;
   cursor: pointer;
@@ -70,18 +863,22 @@ button:focus-visible,
   align-items: center;
   gap: 0.2rem;
 }
+
 .show-all-toggle::after {
   content: ' \25B8';
   display: inline-block;
   transition: transform 0.2s;
 }
+
 .show-all-toggle[data-expanded="true"]::after {
   transform: rotate(90deg);
 }
+
 .show-all-toggle:hover {
-  color: var(--text-primary, #f1f5f9);
+  color: var(--text);
 }
+
 .show-all-toggle:focus-visible {
-  outline: 3px solid #7c3aed;
+  outline: 2px solid var(--accent);
   outline-offset: 2px;
 }

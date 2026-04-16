@@ -15,9 +15,13 @@ function isExtractableUrl(url) {
 async function analyzeTab(tabId, reason) {
 	try {
 		const tab = await chrome.tabs.get(tabId);
-		if (!isExtractableUrl(tab.url)) return null;
+		if (!isExtractableUrl(tab.url)) return {
+			pageData: null,
+			fromCache: false,
+			wasAnalyzedBefore: false
+		};
 		const cached = extractionCache.get(tabId);
-		cached?.url, tab.url;
+		const wasAnalyzedBefore = !!(cached?.url === tab.url);
 		if (reason === "tab_activated" && cached?.url === tab.url) {
 			chrome.runtime.sendMessage({
 				type: "PAGE_UPDATED",
@@ -26,7 +30,11 @@ async function analyzeTab(tabId, reason) {
 				fromCache: true,
 				wasAnalyzedBefore: true
 			}).catch(() => {});
-			return cached.pageData;
+			return {
+				pageData: cached.pageData,
+				fromCache: true,
+				wasAnalyzedBefore: true
+			};
 		}
 		if (cached?.url === tab.url && Date.now() - cached.timestamp < 3e3) {
 			chrome.runtime.sendMessage({
@@ -35,7 +43,11 @@ async function analyzeTab(tabId, reason) {
 				pageData: cached.pageData,
 				fromCache: true
 			}).catch(() => {});
-			return cached.pageData;
+			return {
+				pageData: cached.pageData,
+				fromCache: true,
+				wasAnalyzedBefore
+			};
 		}
 		try {
 			await chrome.scripting.executeScript({
@@ -65,7 +77,11 @@ async function analyzeTab(tabId, reason) {
 				tabId,
 				reason: "extraction_failed"
 			}).catch(() => {});
-			return null;
+			return {
+				pageData: null,
+				fromCache: false,
+				wasAnalyzedBefore
+			};
 		}
 		extractionCache.set(tabId, {
 			url: tab.url,
@@ -79,9 +95,17 @@ async function analyzeTab(tabId, reason) {
 			url: tab.url,
 			reason
 		}).catch(() => {});
-		return pageData;
+		return {
+			pageData,
+			fromCache: false,
+			wasAnalyzedBefore
+		};
 	} catch (e) {}
-	return null;
+	return {
+		pageData: null,
+		fromCache: false,
+		wasAnalyzedBefore: false
+	};
 }
 chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
 	if (changeInfo.status === "complete") analyzeTab(tabId, "page_loaded");
@@ -150,7 +174,16 @@ chrome.commands.onCommand.addListener((command) => {
 	}, (tabs) => {
 		if (tabs[0]?.windowId) chrome.sidePanel.open({ windowId: tabs[0].windowId });
 	});
-	if (command === "open-page-map" || command === "open-qna") chrome.runtime.sendMessage({ type: command }).catch(() => {});
+	if (command === "open-qna") chrome.tabs.query({
+		active: true,
+		currentWindow: true
+	}, (tabs) => {
+		if (!tabs[0]?.windowId) return;
+		chrome.sidePanel.open({ windowId: tabs[0].windowId });
+		setTimeout(() => {
+			chrome.runtime.sendMessage({ type: "open-qna" }).catch(() => {});
+		}, 300);
+	});
 	if (command === "activate-voice") chrome.tabs.query({
 		active: true,
 		currentWindow: true
@@ -158,6 +191,7 @@ chrome.commands.onCommand.addListener((command) => {
 		if (!tabs[0]?.id) return;
 		chrome.tabs.sendMessage(tabs[0].id, { type: "ACTIVATE_VOICE" }).catch(() => {});
 	});
+	if (command === "toggle-sr-mode") chrome.runtime.sendMessage({ type: "toggle-sr-mode" }).catch(() => {});
 });
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 	if (msg.type === "REQUEST_CURRENT_PAGE") {
@@ -173,12 +207,14 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 				});
 				return;
 			}
-			const pageData = await analyzeTab(tabs[0].id, "panel_opened");
+			const analysis = await analyzeTab(tabs[0].id, "panel_opened");
 			sendResponse({
-				ok: !!pageData,
+				ok: !!analysis.pageData,
 				pending: false,
 				tabId: tabs[0].id,
-				pageData: pageData ?? null,
+				pageData: analysis.pageData ?? null,
+				fromCache: !!analysis.fromCache,
+				wasAnalyzedBefore: !!analysis.wasAnalyzedBefore,
 				shouldAnnounce: true
 			});
 		});
@@ -235,6 +271,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 			data
 		}));
 		return true;
+	}
+	if (msg.type === "OPEN_MIC_PERMISSION") {
+		chrome.tabs.create({ url: chrome.runtime.getURL("mic-permission.html") });
+		return;
 	}
 });
 async function fetchPagePreview(url) {

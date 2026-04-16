@@ -35,7 +35,7 @@ function isExtractableUrl(url) {
 async function analyzeTab(tabId, reason) {
   try {
     const tab = await chrome.tabs.get(tabId);
-    if (!isExtractableUrl(tab.url)) return null;
+    if (!isExtractableUrl(tab.url)) return { pageData: null, fromCache: false, wasAnalyzedBefore: false };
 
     const cached = extractionCache.get(tabId);
     const wasAnalyzedBefore = !!(cached?.url === tab.url);
@@ -45,7 +45,7 @@ async function analyzeTab(tabId, reason) {
       chrome.runtime.sendMessage({
         type: 'PAGE_UPDATED', tabId, pageData: cached.pageData, fromCache: true, wasAnalyzedBefore : true
       }).catch(() => {});
-      return cached.pageData;
+      return { pageData: cached.pageData, fromCache: true, wasAnalyzedBefore: true };
     }
 
     // Debounce: skip if extracted same tab+url within 3 s
@@ -53,7 +53,7 @@ async function analyzeTab(tabId, reason) {
       chrome.runtime.sendMessage({
         type: 'PAGE_UPDATED', tabId, pageData: cached.pageData, fromCache: true
       }).catch(() => {});
-      return cached.pageData;
+      return { pageData: cached.pageData, fromCache: true, wasAnalyzedBefore };
     }
 
     // Step 1: Ensure content script is injected.
@@ -86,16 +86,16 @@ async function analyzeTab(tabId, reason) {
       chrome.runtime.sendMessage({
         type: 'ANALYSIS_FAILED', tabId, reason: 'extraction_failed'
       }).catch(() => {});
-      return null;
+      return { pageData: null, fromCache: false, wasAnalyzedBefore };
     }
 
     extractionCache.set(tabId, { url: tab.url, pageData, timestamp: Date.now() });
     chrome.runtime.sendMessage({
       type: 'PAGE_UPDATED', tabId, pageData, url: tab.url, reason
     }).catch(() => {});
-    return pageData;
+    return { pageData, fromCache: false, wasAnalyzedBefore };
   } catch (e) { /* tab closed or inaccessible */ }
-  return null;
+  return { pageData: null, fromCache: false, wasAnalyzedBefore: false };
 }
 
 
@@ -182,15 +182,25 @@ chrome.commands.onCommand.addListener((command) => {
       if (tabs[0]?.windowId) chrome.sidePanel.open({ windowId: tabs[0].windowId });
     });
   }
-  if (command === 'open-page-map' || command === 'open-qna') {
-    chrome.runtime.sendMessage({ type: command }).catch(() => {});
+  if (command === 'open-qna') {
+    chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
+      if (!tabs[0]?.windowId) return;
+      chrome.sidePanel.open({ windowId: tabs[0].windowId });
+      setTimeout(() => {
+        chrome.runtime.sendMessage({ type: 'open-qna' }).catch(() => {});
+      }, 300);
+    });
   }
+ 
   if (command === 'activate-voice') {
     chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
       if (!tabs[0]?.id) return;
       chrome.tabs.sendMessage(tabs[0].id, { type: 'ACTIVATE_VOICE' }).catch(() => {});
     });
   }
+  if (command === 'toggle-sr-mode') {
+  chrome.runtime.sendMessage({ type: 'toggle-sr-mode' }).catch(() => {});
+}
 });
 
 // Relay messages from the side panel → active tab content script; handle side-panel requests
@@ -201,12 +211,14 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         sendResponse({ ok: false, pageData: null, error: 'No active tab' });
         return;
       }
-      const pageData = await analyzeTab(tabs[0].id, 'panel_opened');
+      const analysis = await analyzeTab(tabs[0].id, 'panel_opened');
       sendResponse({
-        ok: !!pageData,
+        ok: !!analysis.pageData,
         pending: false,
         tabId: tabs[0].id,
-        pageData: pageData ?? null,
+        pageData: analysis.pageData ?? null,
+        fromCache: !!analysis.fromCache,
+        wasAnalyzedBefore: !!analysis.wasAnalyzedBefore,
         shouldAnnounce: true
       });
     });
@@ -269,6 +281,11 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg.type === 'FETCH_PREVIEW') {
     fetchPagePreview(msg.url).then(data => sendResponse({ ok: !!data, data }));
     return true;
+  }
+
+  if (msg.type === 'OPEN_MIC_PERMISSION') {
+    chrome.tabs.create({ url: chrome.runtime.getURL('mic-permission.html') });
+    return;
   }
 });
 

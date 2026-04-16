@@ -12,6 +12,7 @@ import { init as asrInit, startListening, stopListening, isActive as asrIsActive
 // Exception: the two SR-mode toggle confirmations call safeAnnounce() directly
 // so the user always hears that the mode changed.
 function safeAnnounce(msg, priority) {
+  if (_tabSwitching) return;
   if (!_ttsEnabled) return;
   if (_answerRecentlySpoken) return;
   announce(msg, priority);
@@ -21,6 +22,7 @@ function safeAnnounce(msg, priority) {
 // the screen reader picks it up regardless of page context.
 // Used in SR mode wherever speak() is silenced.
 function announceToSR(text) {
+  if (_tabSwitching) return;
   if (!text) return;
   let region = document.getElementById('sa-panel-live');
   if (!region) {
@@ -56,6 +58,7 @@ const btnSend         = $('btn-send');
 const btnVoice        = $('btn-voice');
 const voiceStatus     = $('voice-status');
 const voiceTranscript = $('voice-transcript');
+const btnMicHeader    = $('btn-mic-header');
 
 // ── State ─────────────────────────────────────────────────────────────────────
 let pageData    = null;
@@ -69,9 +72,12 @@ let _lastRenderedSignature = null;
 let _lastOutlineLines = [];
 let _lastGistLine = '';
 
-let _ttsEnabled = true; 
+let _ttsEnabled = true;
 let _outlineFromLLM = false;
 let _answerRecentlySpoken = false; // guard: don't overwrite live region with gist if answer just read
+let _tabSwitching = false; // guard: silence SR announcements for 1.5 s after tab switch
+let _micAvailable = true;
+let _srMode = false;
 
 const ANALYSIS_TIMEOUT_MS = 8000;
 
@@ -138,33 +144,42 @@ function syncPauseBtn() {
 
   });
 
-  btnSRMode.addEventListener('click', () => {
-    _ttsEnabled = !_ttsEnabled;
-    chrome.storage.local.set({ srMode: !_ttsEnabled });
-    
-    if (!_ttsEnabled) {
-      ttsStop();
-      syncPauseBtn();
-      btnSRMode.blur();
-      $('panel-content').setAttribute('inert','');
-      btnSRMode.classList.add('bg-violet-600', 'text-white', 'border-violet-600');
-      btnSRMode.classList.remove('text-slate-400', 'hover:bg-violet-950', 'hover:text-violet-400');
-      btnSRMode.setAttribute('aria-label', 'Enable Screen Agent voice');
-      setTimeout(() => announce('Screen reader mode on. Screen Agent voice disabled.', 'assertive'), 50);
-    } else {
-      syncPauseBtn();
-      $('panel-content').removeAttribute('inert');
-      btnSRMode.classList.remove('bg-violet-600', 'text-white', 'border-violet-600');
-      btnSRMode.classList.add('text-slate-400', 'hover:bg-violet-950', 'hover:text-violet-400');
-      btnSRMode.setAttribute('aria-label', 'Enable screen reader mode');
-      announce('Screen Agent voice enabled.', 'assertive');
+  if (btnSRMode) {
+    btnSRMode.addEventListener('click', () => {
+      _ttsEnabled = !_ttsEnabled;
+      chrome.storage.local.set({ srMode: !_ttsEnabled });
 
-      const gist = pageData?.gist || pageData?.title;
-      if(gist) setTimeout(() => speak(gist), 2000);
-    }
-  });
+      if (!_ttsEnabled) {
+        ttsStop();
+        syncPauseBtn();
+        btnSRMode.blur();
+        for (const child of $('panel-content').children) {
+          // Exclude: main-header (keeps SR button reachable), input-bar (chat input + send/voice always interactive)
+          // Note: panel-qa is now inside main-scroll, not a direct child, so main-scroll gets inert.
+          // Screen reader reading cursor still works through inert; only Tab navigation is blocked.
+          if (child.id !== 'main-header' && child.id !== 'input-bar') child.setAttribute('inert', '');
+        }
+        btnSRMode.classList.add('bg-violet-600', 'text-white', 'border-violet-600');
+        btnSRMode.classList.remove('text-slate-400', 'hover:bg-violet-950', 'hover:text-violet-400');
+        btnSRMode.setAttribute('aria-label', 'Enable Screen Agent voice');
+        setTimeout(() => announce('Screen reader mode on. Screen Agent voice disabled.', 'assertive'), 50);
+      } else {
+        syncPauseBtn();
+        for (const child of $('panel-content').children) {
+          child.removeAttribute('inert');
+        }
+        btnSRMode.classList.remove('bg-violet-600', 'text-white', 'border-violet-600');
+        btnSRMode.classList.add('text-slate-400', 'hover:bg-violet-950', 'hover:text-violet-400');
+        btnSRMode.setAttribute('aria-label', 'Enable screen reader mode');
+        announce('Screen Agent voice enabled.', 'assertive');
 
-  btnSRMode.setAttribute('aria-label', 'Enable screen reader mode');
+        const gist = pageData?.gist || pageData?.title;
+        if (gist) setTimeout(() => speak(gist), 2000);
+      }
+    });
+
+    btnSRMode.setAttribute('aria-label', 'Enable screen reader mode');
+  }
 
   chrome.storage.local.get('tts_rate', (prefs) => {
     if (prefs.tts_rate) {
@@ -183,17 +198,17 @@ function showStaleBanner(onRefresh) {
   banner.id = 'stale-banner';
   banner.setAttribute('aria-live', 'polite');
   banner.setAttribute('role', 'status');
-  banner.className = 'flex items-center justify-between gap-2 px-3 py-2 text-xs text-slate-300 bg-[#1e1e1e] border-b border-[#333] mb-1';
+  banner.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:0.5rem;padding:0.375rem 0.75rem;font-size:0.75rem;color:var(--text2);background:var(--bg3);border-bottom:1px solid var(--border);flex-shrink:0;';
   banner.innerHTML = `
-    <span>Page content has changed. Refresh to update.</span>
-    <div class="flex items-center gap-1">
-      <button id="stale-refresh-btn" class="px-2 py-1 rounded bg-violet-700 text-white text-xs hover:bg-violet-600 focus:outline-none focus:ring-2 focus:ring-violet-500" aria-label="Refresh page analysis">Refresh</button>
-      <button id="stale-dismiss-btn" class="px-2 py-1 rounded text-slate-400 hover:text-white focus:outline-none" aria-label="Dismiss">✕</button>
+    <span style="color:var(--text)">Page content has changed. Refresh to update.</span>
+    <div style="display:flex;align-items:center;gap:0.25rem;">
+      <button id="stale-refresh-btn" style="padding:0.2rem 0.5rem;border-radius:0.25rem;background:var(--send-btn);color:var(--send-btn-text);font-size:0.7rem;border:none;cursor:pointer;font-family:'IBM Plex Mono',monospace;" aria-label="Refresh page analysis">Refresh</button>
+      <button id="stale-dismiss-btn" style="padding:0.2rem 0.4rem;border-radius:0.25rem;background:transparent;color:var(--text2);font-size:0.8rem;border:none;cursor:pointer;" aria-label="Dismiss">✕</button>
     </div>
   `;
 
-  const tabsEl = tabs[0]?.parentElement;
-  if (tabsEl?.parentElement) tabsEl.parentElement.insertBefore(banner, tabsEl);
+  const mainScroll = $('main-scroll');
+  if (mainScroll) mainScroll.insertBefore(banner, mainScroll.firstChild);
 
   banner.querySelector('#stale-refresh-btn').addEventListener('click', () => {
     hideStaleBanner();
@@ -383,24 +398,154 @@ function startSetupFlow() {
   setupGoToStep(0);
 }
 
+// ── Settings panel ────────────────────────────────────────────────────────────
+function initSettingsPanel() {
+  const btnSettings      = $('btn-settings');
+  const btnSettingsBack  = $('btn-settings-back');
+  const panelContent     = $('panel-content');
+  const settingsPanel    = $('settings-panel');
+  const btnSettingsMic   = $('btn-settings-mic');
+  const themeRadios      = document.querySelectorAll('input[name="settings-theme"]');
+  const btnSettingsSR    = $('btn-settings-sr');
+  const settingsRateSlider = $('settings-tts-rate');
+  const settingsRateLabel  = $('settings-rate-label');
+
+  function syncSRButton() {
+    const isOn = !_ttsEnabled;
+    btnSettingsSR.setAttribute('aria-pressed', String(isOn));
+    btnSettingsSR.textContent = isOn ? 'On' : 'Off';
+  }
+
+  // Open settings
+  btnSettings.addEventListener('click', () => {
+    panelContent.hidden = true;
+    settingsPanel.hidden = false;
+    // Sync SR toggle
+    syncSRButton();
+    // Sync rate slider from main slider
+    const mainSlider = $('tts-speed');
+    if (mainSlider) {
+      settingsRateSlider.value = mainSlider.value;
+      settingsRateLabel.textContent = parseFloat(mainSlider.value).toFixed(1) + '×';
+    }
+    // Sync theme radios from storage
+    chrome.storage.local.get('theme', ({ theme }) => {
+      const t = theme || 'dark';
+      themeRadios.forEach(r => { r.checked = r.value === t; });
+    });
+    btnSettingsBack.focus();
+  });
+
+  // Back to normal panel
+  btnSettingsBack.addEventListener('click', () => {
+    settingsPanel.hidden = true;
+    panelContent.hidden = false;
+    btnSettings.focus();
+  });
+
+  const btnGrantMic = document.getElementById('btn-settings-mic');
+  btnGrantMic.addEventListener('click', async () => {
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      stream.getTracks().forEach(t => t.stop());
+      chrome.storage.local.set({ micGranted: true });
+      btnGrantMic.textContent = 'Access granted';
+      btnGrantMic.disabled = true;
+    } catch (err) {
+      chrome.storage.local.set({ micGranted: false });
+      if (err.name === 'NotAllowedError') {
+        alert('Microphone blocked. On Windows go to Settings → Privacy & Security → Microphone and enable Chrome or Edge. Then try again.');
+      }
+    }
+  });
+
+  // Theme toggle
+  themeRadios.forEach(radio => {
+    radio.addEventListener('change', () => {
+      const t = radio.value;
+      if (t === 'light') {
+        document.documentElement.setAttribute('data-theme', 'light');
+      } else {
+        document.documentElement.removeAttribute('data-theme');
+      }
+      chrome.storage.local.set({ theme: t });
+    });
+  });
+
+  // SR Mode toggle — delegates to btn-sr-mode so all existing logic runs unchanged
+  btnSettingsSR.addEventListener('click', () => {
+    $('btn-sr-mode').click();
+    syncSRButton();
+  });
+
+  // Voice Rate slider — stays in sync with the main tts-speed slider
+  let _settingsRateDebounce = null;
+  settingsRateSlider.addEventListener('input', () => {
+    const val = parseFloat(settingsRateSlider.value);
+    settingsRateLabel.textContent = val.toFixed(1) + '×';
+    const mainSlider = $('tts-speed');
+    const mainLabel  = $('tts-speed-label');
+    if (mainSlider) mainSlider.value = val;
+    if (mainLabel)  mainLabel.textContent = val.toFixed(1) + '×';
+    clearTimeout(_settingsRateDebounce);
+    _settingsRateDebounce = setTimeout(() => {
+      setRate(val);
+      chrome.storage.local.set({ tts_rate: val });
+    }, 300);
+  });
+}
+
 // ── Normal panel init ─────────────────────────────────────────────────────────
 function initNormalPanel() {
   $('normal-panel').hidden = false;
   setupTabs();
   setupTTSControls();
+  initSettingsPanel();
   setupChatPanel();
   startModelLoad();
+
+  // Default to showing the input bar only when Q&A is active.
+  // (HTML defaults to Page Map active.)
+  const inputBar = document.getElementById('input-bar');
+  const qaTabActive = document.querySelector('.tab.active')?.dataset?.panel === 'qa';
+  if (inputBar) inputBar.style.display = qaTabActive ? '' : 'none';
 
   chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
     currentTabId = tabs[0]?.id ?? null;
   });
 
   requestCurrentPageAnalysis();
+  checkMicAvailability();
+}
+
+async function checkMicAvailability() {
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    stream.getTracks().forEach(t => t.stop());
+    // mic works, nothing to do
+  } catch (err) {
+    // mic unavailable — switch to keyboard-only mode silently
+    _micAvailable = false;
+    // hide the mic/voice button so user isn't confused
+    if (btnVoice) btnVoice.hidden = true;
+    if (btnMicHeader) btnMicHeader.hidden = true;
+    // if SR mode is on, announce the fallback
+    if (_srMode) {
+      setTimeout(() => {
+        announceToSR('Microphone unavailable on this device. Type your questions and press Enter. Press Alt Shift Q to focus the input.');
+      }, 2000);
+    }
+  }
 }
 
 // ── Boot ──────────────────────────────────────────────────────────────────────
 (async () => {
   await loadPrefs();
+
+  // Apply saved theme before any UI renders
+  chrome.storage.local.get('theme', ({ theme }) => {
+    if (theme === 'light') document.documentElement.setAttribute('data-theme', 'light');
+  });
 
   // Always register the message listener (needed whether in setup or normal mode)
   chrome.runtime.onMessage.addListener((msg) => {
@@ -419,6 +564,11 @@ function initNormalPanel() {
     }
 
     if (msg.type === 'PAGE_STALE') {
+      if (_ttsEnabled === false) {
+        // SR mode is on — skip the banner announcement entirely
+        // just show it visually, don't announce via live region
+        return;
+      }
       if (pageData) {
         showStaleBanner(() => {
           requestCurrentPageAnalysis({ silent: true });
@@ -441,18 +591,23 @@ function initNormalPanel() {
       return;
     }
 
-    if (msg.type === 'open-page-map') {
-      const mapTab = [...tabs].find(t => t.dataset.panel === 'page-map');
-      mapTab?.click();
+   
+
+    if (msg.type === 'open-qna') {
+      const qaTab = document.querySelector('[data-panel="qa"]');
+      qaTab?.click();
+      setTimeout(() => {
+        const input = document.getElementById('chat-input');
+        input?.focus({ preventScroll: false });
+      }, 200);
       return;
     }
 
-    if (msg.type === 'open-qna') {
-      const qaTab = [...tabs].find(t => t.dataset.panel === 'qa');
-      qaTab?.click();
-      setTimeout(() => chatInput?.focus(), 100);
-      return;
-    }
+
+    if (msg.type === 'toggle-sr-mode') {
+  document.getElementById('btn-sr-mode')?.click();
+  return;
+}
 
     if (msg.type !== 'TAB_SWITCHED') return;
 
@@ -464,6 +619,8 @@ function initNormalPanel() {
     }
 
 if (msg.type === 'TAB_SWITCHED') {
+  _tabSwitching = true;
+  setTimeout(() => { _tabSwitching = false; }, 1500);
   currentTabId = msg.tabId;
 
   chrome.storage.session.get(`tab_${msg.tabId}`, (result) => {
@@ -563,14 +720,17 @@ function setupTabs() {
       tab.classList.remove('text-slate-400', 'border-transparent');
       tab.setAttribute('aria-selected', 'true');
 
-      const panelId = 'panel-' + tab.dataset.panel;
+      const panelId = tab.getAttribute('aria-controls');
       document.querySelectorAll('.panel').forEach(p => {
         p.classList.remove('active');
-        p.classList.add('hidden');
       });
-      const activePanel = document.getElementById(panelId);
-      activePanel.classList.add('active');
-      activePanel.classList.remove('hidden');
+      const activePanel = panelId ? document.getElementById(panelId) : null;
+      if (activePanel) activePanel.classList.add('active');
+
+      // The input bar is only relevant for the Q&A panel.
+      const inputBar = document.getElementById('input-bar');
+      const isQA = tab.dataset.panel === 'qa';
+      if (inputBar) inputBar.style.display = isQA ? '' : 'none';
     });
 
     tab.addEventListener('keydown', e => {
@@ -589,6 +749,19 @@ function setupOutlinePanel() {
 
 function buildOutlineDOM(gistLine, outlineLines, headings) {
   pageMapContent.innerHTML = '';
+
+  const hasHeadings = (headings || []).length > 0;
+  const hasOutline = (outlineLines || []).length > 0;
+  const hasGist = !!(gistLine && gistLine.trim());
+
+  // If we have nothing meaningful to show, keep the idle/analyzing state visible.
+  if (!hasGist && !hasOutline && !hasHeadings) {
+    pageMapContent.style.display = 'none';
+    pageMapEmpty.style.display = '';
+    const p = pageMapEmpty?.querySelector('p');
+    if (p) p.textContent = 'Page map unavailable. Ask in Q&A to navigate or summarize this page.';
+    return;
+  }
 
   if (gistLine) {
     const gistCard = document.createElement('div');
@@ -654,15 +827,37 @@ function buildOutlineDOM(gistLine, outlineLines, headings) {
 async function renderOutline({ shouldSpeak = true } = {}) {
   if (!pageData) return;
 
-  const raw = await generateOutline(pageData);
+  // UX choice: while the local model is still loading, don't render the
+  // heuristic outline (it looks "final" and then shifts). Keep the page-map
+  // in a clear loading state until the model is ready (or confirmed unavailable).
+  const status = getEngineStatus();
+  if (status === 'idle' || status === 'loading') {
+    pageMapContent.innerHTML = '';
+    pageMapContent.style.display = 'none';
+    pageMapEmpty.style.display = '';
+    setAnalysisMessage('Loading local model…');
+    return;
+  }
+
+  let raw = '';
+  try {
+    raw = await generateOutline(pageData);
+  } catch {
+    raw = '';
+  }
   _outlineFromLLM = getEngineStatus() === 'ready';
-  const lines = raw.split('\n');
+  const lines = String(raw || '').split('\n');
   let gistLine = '';
   const outlineLines = [];
 
   for (const line of lines) {
     if (line.startsWith('GIST:')) gistLine = line.replace('GIST:', '').trim();
     else if (line.trim().startsWith('-')) outlineLines.push(line);
+  }
+
+  // Resilience: if the model returns an unexpected format, keep a usable map.
+  if (!gistLine) {
+    gistLine = (pageData.gistText || pageData.title || '').toString().trim().slice(0, 240);
   }
   pageData.gist = gistLine;
 
@@ -756,6 +951,52 @@ async function sendQuestion() {
     }
   } else {
     appendMsg('user', question);
+  }
+
+  // Navigation intent detection — jump directly without calling the LLM
+  const NAV_PATTERNS = /^(go to|navigate to|take me to|jump to|find|open|show me)\s+(.+)/i;
+  const navMatch = question.match(NAV_PATTERNS);
+
+  if (navMatch) {
+    const target = navMatch[2].toLowerCase().trim();
+
+    // Search headings first
+    const heading = (pageData.headings || []).find(h =>
+      h.text.toLowerCase().includes(target)
+    );
+    if (heading) {
+      jumpToXPath(heading.xpath);
+      appendMsg('assistant', `Jumping to "${heading.text}"`);
+      if (_ttsEnabled) speak(`Jumping to ${heading.text}`);
+      else announceToSR(`Jumping to ${heading.text}`);
+      return;
+    }
+
+    // Search interactive elements
+    const element = (pageData.interactiveElements || []).find(el =>
+      el.text.toLowerCase().includes(target)
+    );
+    if (element) {
+      chrome.runtime.sendMessage({ target: 'content', type: 'ACTIVATE_ELEMENT', id: element.id, text: element.text });
+      appendMsg('assistant', `Opening "${element.text}"`);
+      if (_ttsEnabled) speak(`Opening ${element.text}`);
+      else announceToSR(`Opening ${element.text}`);
+      return;
+    }
+
+    // Search content links
+    const link = (pageData.mainContentLinks || []).find(l =>
+      l.text.toLowerCase().includes(target)
+    );
+    if (link) {
+      jumpToXPath(link.xpath);
+      appendMsg('assistant', `Jumping to "${link.text}"`);
+      if (_ttsEnabled) speak(`Jumping to ${link.text}`);
+      else announceToSR(`Jumping to ${link.text}`);
+      return;
+    }
+
+    // Nothing found — fall through to LLM
   }
 
   const typing = appendTyping();
@@ -1348,12 +1589,6 @@ async function handlePageUpdated(nextPageData, { fromCache = false, shouldSpeak 
 
   const signature = getPageSignature(nextPageData);
   if (signature && signature === _lastRenderedSignature) return;
-
-  if (getEngineStatus() !== 'ready') {
-    pageData = nextPageData;
-    window.currentPageData = pageData;
-    return;
-  }
 
   if (forceReplace || !pageData || fromCache || pageData.url !== nextPageData.url) {
     clearOutline();

@@ -3,6 +3,21 @@
 	(function() {
 		if (window.__screenAgentInjected) return;
 		window.__screenAgentInjected = true;
+		function canUseRuntime() {
+			return typeof chrome !== "undefined" && !!chrome.runtime && typeof chrome.runtime.sendMessage === "function" && !!chrome.runtime.id;
+		}
+		function safeRuntimeSendMessage(message, cb) {
+			if (!canUseRuntime()) {
+				if (typeof cb === "function") cb();
+				return;
+			}
+			try {
+				if (typeof cb === "function") chrome.runtime.sendMessage(message, () => {
+					if (typeof cb === "function") cb();
+				});
+				else chrome.runtime.sendMessage(message);
+			} catch {}
+		}
 		function normalizeText(text) {
 			return String(text || "").replace(/\s+/g, " ").replace(/\u00a0/g, " ").trim();
 		}
@@ -341,7 +356,7 @@
 				for (const el of walkAll(root)) {
 					if (visited.has(el)) continue;
 					const tag = el.tagName.toLowerCase();
-					const role = el.getAttribute("role") || "";
+					const role = (el.getAttribute("role") || "").toLowerCase();
 					const isCustomEl = tag.includes("-");
 					let isInteractive = false;
 					if (tag === "a") {
@@ -352,6 +367,8 @@
 					else if (tag === "input" && (el.type === "button" || el.type === "submit")) isInteractive = true;
 					else if (isCustomEl && (el.getAttribute("text") || el.getAttribute("href") || INTERACTIVE_ROLES.has(role))) isInteractive = true;
 					else if (el.hasAttribute("onclick")) isInteractive = true;
+					else if (el.tabIndex >= 0 && (el.closest("nav, [role=\"navigation\"], aside, [class*=\"sidebar\" i], [class*=\"menu\" i], [class*=\"nav\" i]") || el.getAttribute("aria-current") === "page" || el.getAttribute("aria-selected") === "true")) isInteractive = true;
+					else if (el.getAttribute("to") || el.getAttribute("routerlink") || el.getAttribute("data-route")) isInteractive = true;
 					if (!isInteractive) continue;
 					const text = getAccessibleName(el);
 					if (!text || shouldSkipInteractiveText(text)) continue;
@@ -521,11 +538,15 @@
 			];
 			const seenLandmarks = /* @__PURE__ */ new Set();
 			const landmarks = [];
+			function resolveLabelledByText(value) {
+				if (!value) return "";
+				return normalizeText(value.split(/\s+/).map((id) => document.getElementById(id)?.innerText || document.getElementById(id)?.textContent || "").join(" "));
+			}
 			landmarkSelectors.forEach((sel) => {
 				doc.querySelectorAll(sel).forEach((el) => {
 					if (seenLandmarks.has(el)) return;
 					seenLandmarks.add(el);
-					const label = el.getAttribute("aria-label") || el.getAttribute("aria-labelledby") || el.getAttribute("role") || el.tagName.toLowerCase();
+					const label = el.getAttribute("aria-label") || resolveLabelledByText(el.getAttribute("aria-labelledby") || "") || el.getAttribute("role") || el.tagName.toLowerCase();
 					landmarks.push({
 						role: el.getAttribute("role") || el.tagName.toLowerCase(),
 						label,
@@ -716,35 +737,46 @@
 		}
 		function extractMenuLinks() {
 			const EXCLUDED_FROM_MENUS = "header, footer, [role=\"banner\"], [role=\"contentinfo\"]";
-			const seenHrefs = /* @__PURE__ */ new Set();
-			return Array.from(document.querySelectorAll("nav a[href], [role=\"navigation\"] a[href]")).filter((el) => !el.closest(EXCLUDED_FROM_MENUS)).filter((el) => {
+			const seen = /* @__PURE__ */ new Set();
+			const selectors = [
+				"nav a",
+				"[role=\"navigation\"] a",
+				"nav button",
+				"[role=\"navigation\"] button",
+				"nav [role=\"link\"]",
+				"nav [role=\"menuitem\"]",
+				"[role=\"navigation\"] [role=\"link\"]",
+				"[role=\"navigation\"] [role=\"menuitem\"]",
+				"aside [role=\"link\"]",
+				"aside [role=\"menuitem\"]"
+			].join(", ");
+			return Array.from(document.querySelectorAll(selectors)).filter((el) => !el.closest(EXCLUDED_FROM_MENUS)).filter((el) => {
 				const nav = el.closest("nav, [role=\"navigation\"]");
-				if (!nav) return false;
+				const inSidebar = !!el.closest("aside, [class*=\"sidebar\" i], [class*=\"menu\" i]");
+				if (!nav && !inSidebar) return false;
+				const style = getComputedStyle(el);
+				if (style.display === "none" || style.visibility === "hidden" || el.getClientRects().length === 0) return false;
 				if (nav.closest("header, [role=\"banner\"]")) return true;
 				const label = (nav.getAttribute("aria-label") || nav.getAttribute("id") || "").toLowerCase();
 				if (label.includes("main") || label.includes("primary") || label.includes("tab") || label.includes("view")) return true;
 				const rect = nav.getBoundingClientRect();
 				const pageHeight = document.documentElement.scrollHeight;
 				if (rect.top < pageHeight * .2) return true;
-				return false;
+				return inSidebar;
 			}).map((el) => ({
+				id: el.dataset.screenAgentId ||= "sa-" + crypto.randomUUID(),
 				text: (el.getAttribute("aria-label") || el.innerText || "").trim(),
 				href: el.href,
 				rawHref: el.getAttribute("href") || "",
 				xpath: getXPath(el)
 			})).filter((l) => {
 				if (!l.text || l.text.length <= 1) return false;
-				if (l.text.length > 40) return false;
-				try {
-					const u = new URL(l.href);
-					if (u.protocol !== "http:" && u.protocol !== "https:") return false;
-				} catch {
-					if (!l.rawHref.startsWith("/") && !l.rawHref.startsWith("#")) return false;
-				}
-				if (seenHrefs.has(l.href)) return false;
-				seenHrefs.add(l.href);
+				if (l.text.length > 60) return false;
+				const key = `${l.text.toLowerCase()}::${l.href || l.rawHref || l.id}`;
+				if (seen.has(key)) return false;
+				seen.add(key);
 				return true;
-			}).slice(0, 30);
+			}).slice(0, 40);
 		}
 		function extractForms() {
 			const JUNK_NAMES = new Set([
@@ -966,7 +998,7 @@
 			}
 			return "/" + parts.join("/");
 		}
-		chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+		if (canUseRuntime()) chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
 			if (msg.type === "EXTRACT_PAGE") sendResponse({
 				ok: true,
 				data: extractPageStructure()
@@ -978,11 +1010,14 @@
 					return null;
 				}
 				let el = document.querySelector(`[data-screen-agent-id="${msg.id}"]`) || findInShadowDOM(msg.id);
-				if (!el && msg.text) {
-					const candidates = document.querySelectorAll("a, button, [role=\"link\"], [role=\"button\"], [role=\"menuitem\"], [role=\"tab\"]");
-					el = Array.from(candidates).find((e) => {
-						return (e.getAttribute("aria-label") || e.getAttribute("text") || e.innerText || "").trim() === msg.text;
-					});
+				if (!el && msg.text) for (const candidate of walkAll(document.body)) {
+					const tag = candidate.tagName?.toLowerCase();
+					const role = (candidate.getAttribute?.("role") || "").toLowerCase();
+					if (!(tag === "a" || tag === "button" || role === "link" || role === "button" || role === "menuitem" || role === "tab")) continue;
+					if ((candidate.getAttribute("aria-label") || candidate.getAttribute("text") || candidate.innerText || "").trim() === msg.text) {
+						el = candidate;
+						break;
+					}
 				}
 				if (!el) {
 					sendResponse({
@@ -994,8 +1029,7 @@
 				const href = el.href || el.getAttribute("href");
 				if (href && !href.startsWith("#") && !href.startsWith("javascript:") && !href.startsWith("data:")) try {
 					const url = new URL(href, window.location.href).href;
-					window.location.href = url;
-					if (el.tagName.toLowerCase() === "a") window.location.assign(url);
+					window.location.assign(url);
 					sendResponse({
 						success: true,
 						method: "href"
@@ -1024,7 +1058,7 @@
 					sendResponse({ ok: true });
 				}
 			} else if (msg.type === "ACTIVATE_VOICE") {
-				chrome.runtime.sendMessage({ type: "ACTIVATE_VOICE" });
+				safeRuntimeSendMessage({ type: "ACTIVATE_VOICE" });
 				sendResponse({ ok: true });
 			} else if (msg.type === "PING") sendResponse({ ok: true });
 			return true;
@@ -1034,24 +1068,53 @@
 		const MUTATION_DEBOUNCE_MS = 1500;
 		const MUTATION_MIN_INTERVAL_MS = 5e3;
 		function setupMutationObserver() {
-			const target = document.querySelector("main, [role=\"main\"]") || document.body;
+			const target = document.body;
 			if (!target) return;
-			new MutationObserver((mutations) => {
+			const observedRoots = /* @__PURE__ */ new WeakSet();
+			const observer = new MutationObserver((mutations) => {
+				for (const m of mutations) for (const n of m.addedNodes) {
+					if (n.nodeType !== Node.ELEMENT_NODE) continue;
+					if (n.shadowRoot && !observedRoots.has(n.shadowRoot)) {
+						observer.observe(n.shadowRoot, {
+							childList: true,
+							subtree: true
+						});
+						observedRoots.add(n.shadowRoot);
+					}
+					if (n.querySelectorAll) {
+						for (const host of n.querySelectorAll("*")) if (host.shadowRoot && !observedRoots.has(host.shadowRoot)) {
+							observer.observe(host.shadowRoot, {
+								childList: true,
+								subtree: true
+							});
+							observedRoots.add(host.shadowRoot);
+						}
+					}
+				}
 				if (!mutations.some((m) => m.type === "childList" && (Array.from(m.addedNodes).some((n) => n.nodeType === 1) || Array.from(m.removedNodes).some((n) => n.nodeType === 1)))) return;
 				clearTimeout(_mutationDebounce);
 				_mutationDebounce = setTimeout(() => {
 					const now = Date.now();
 					if (now - _lastMutationNotify < MUTATION_MIN_INTERVAL_MS) return;
 					_lastMutationNotify = now;
-					chrome.runtime.sendMessage({
+					safeRuntimeSendMessage({
 						type: "CONTENT_MUTATED",
 						url: window.location.href
-					}).catch(() => {});
+					});
 				}, MUTATION_DEBOUNCE_MS);
-			}).observe(target, {
+			});
+			observer.observe(target, {
 				childList: true,
 				subtree: true
 			});
+			observedRoots.add(target);
+			for (const el of document.querySelectorAll("*")) if (el.shadowRoot && !observedRoots.has(el.shadowRoot)) {
+				observer.observe(el.shadowRoot, {
+					childList: true,
+					subtree: true
+				});
+				observedRoots.add(el.shadowRoot);
+			}
 		}
 		setupMutationObserver();
 		function injectLiveRegion() {

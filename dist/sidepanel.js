@@ -19947,11 +19947,13 @@ function stopListening() {
 //#endregion
 //#region src/ui/sidepanel.js
 function safeAnnounce(msg, priority) {
+	if (_tabSwitching) return;
 	if (!_ttsEnabled) return;
 	if (_answerRecentlySpoken) return;
 	announce(msg, priority);
 }
 function announceToSR(text) {
+	if (_tabSwitching) return;
 	if (!text) return;
 	let region = document.getElementById("sa-panel-live");
 	if (!region) {
@@ -19983,6 +19985,7 @@ var btnSend = $("btn-send");
 var btnVoice = $("btn-voice");
 var voiceStatus = $("voice-status");
 var voiceTranscript = $("voice-transcript");
+var btnMicHeader = $("btn-mic-header");
 var pageData = null;
 var chatHistory = [];
 var currentTabId = null;
@@ -19996,6 +19999,7 @@ var _lastGistLine = "";
 var _ttsEnabled = true;
 var _outlineFromLLM = false;
 var _answerRecentlySpoken = false;
+var _tabSwitching = false;
 var ANALYSIS_TIMEOUT_MS = 8e3;
 function setupTTSControls() {
 	const btnPause = document.getElementById("btn-tts-pause");
@@ -20048,30 +20052,32 @@ function setupTTSControls() {
 			chrome.storage.local.set({ tts_rate: val });
 		}, 300);
 	});
-	btnSRMode.addEventListener("click", () => {
-		_ttsEnabled = !_ttsEnabled;
-		chrome.storage.local.set({ srMode: !_ttsEnabled });
-		if (!_ttsEnabled) {
-			stop();
-			syncPauseBtn();
-			btnSRMode.blur();
-			$("panel-content").setAttribute("inert", "");
-			btnSRMode.classList.add("bg-violet-600", "text-white", "border-violet-600");
-			btnSRMode.classList.remove("text-slate-400", "hover:bg-violet-950", "hover:text-violet-400");
-			btnSRMode.setAttribute("aria-label", "Enable Screen Agent voice");
-			setTimeout(() => announce("Screen reader mode on. Screen Agent voice disabled.", "assertive"), 50);
-		} else {
-			syncPauseBtn();
-			$("panel-content").removeAttribute("inert");
-			btnSRMode.classList.remove("bg-violet-600", "text-white", "border-violet-600");
-			btnSRMode.classList.add("text-slate-400", "hover:bg-violet-950", "hover:text-violet-400");
-			btnSRMode.setAttribute("aria-label", "Enable screen reader mode");
-			announce("Screen Agent voice enabled.", "assertive");
-			const gist = pageData?.gist || pageData?.title;
-			if (gist) setTimeout(() => speak(gist), 2e3);
-		}
-	});
-	btnSRMode.setAttribute("aria-label", "Enable screen reader mode");
+	if (btnSRMode) {
+		btnSRMode.addEventListener("click", () => {
+			_ttsEnabled = !_ttsEnabled;
+			chrome.storage.local.set({ srMode: !_ttsEnabled });
+			if (!_ttsEnabled) {
+				stop();
+				syncPauseBtn();
+				btnSRMode.blur();
+				for (const child of $("panel-content").children) if (child.id !== "main-header" && child.id !== "input-bar") child.setAttribute("inert", "");
+				btnSRMode.classList.add("bg-violet-600", "text-white", "border-violet-600");
+				btnSRMode.classList.remove("text-slate-400", "hover:bg-violet-950", "hover:text-violet-400");
+				btnSRMode.setAttribute("aria-label", "Enable Screen Agent voice");
+				setTimeout(() => announce("Screen reader mode on. Screen Agent voice disabled.", "assertive"), 50);
+			} else {
+				syncPauseBtn();
+				for (const child of $("panel-content").children) child.removeAttribute("inert");
+				btnSRMode.classList.remove("bg-violet-600", "text-white", "border-violet-600");
+				btnSRMode.classList.add("text-slate-400", "hover:bg-violet-950", "hover:text-violet-400");
+				btnSRMode.setAttribute("aria-label", "Enable screen reader mode");
+				announce("Screen Agent voice enabled.", "assertive");
+				const gist = pageData?.gist || pageData?.title;
+				if (gist) setTimeout(() => speak(gist), 2e3);
+			}
+		});
+		btnSRMode.setAttribute("aria-label", "Enable screen reader mode");
+	}
 	chrome.storage.local.get("tts_rate", (prefs) => {
 		if (prefs.tts_rate) {
 			speedSlider.value = prefs.tts_rate;
@@ -20086,16 +20092,16 @@ function showStaleBanner(onRefresh) {
 	banner.id = "stale-banner";
 	banner.setAttribute("aria-live", "polite");
 	banner.setAttribute("role", "status");
-	banner.className = "flex items-center justify-between gap-2 px-3 py-2 text-xs text-slate-300 bg-[#1e1e1e] border-b border-[#333] mb-1";
+	banner.style.cssText = "display:flex;align-items:center;justify-content:space-between;gap:0.5rem;padding:0.375rem 0.75rem;font-size:0.75rem;color:var(--text2);background:var(--bg3);border-bottom:1px solid var(--border);flex-shrink:0;";
 	banner.innerHTML = `
-    <span>Page content has changed. Refresh to update.</span>
-    <div class="flex items-center gap-1">
-      <button id="stale-refresh-btn" class="px-2 py-1 rounded bg-violet-700 text-white text-xs hover:bg-violet-600 focus:outline-none focus:ring-2 focus:ring-violet-500" aria-label="Refresh page analysis">Refresh</button>
-      <button id="stale-dismiss-btn" class="px-2 py-1 rounded text-slate-400 hover:text-white focus:outline-none" aria-label="Dismiss">✕</button>
+    <span style="color:var(--text)">Page content has changed. Refresh to update.</span>
+    <div style="display:flex;align-items:center;gap:0.25rem;">
+      <button id="stale-refresh-btn" style="padding:0.2rem 0.5rem;border-radius:0.25rem;background:var(--send-btn);color:var(--send-btn-text);font-size:0.7rem;border:none;cursor:pointer;font-family:'IBM Plex Mono',monospace;" aria-label="Refresh page analysis">Refresh</button>
+      <button id="stale-dismiss-btn" style="padding:0.2rem 0.4rem;border-radius:0.25rem;background:transparent;color:var(--text2);font-size:0.8rem;border:none;cursor:pointer;" aria-label="Dismiss">✕</button>
     </div>
   `;
-	const tabsEl = tabs[0]?.parentElement;
-	if (tabsEl?.parentElement) tabsEl.parentElement.insertBefore(banner, tabsEl);
+	const mainScroll = $("main-scroll");
+	if (mainScroll) mainScroll.insertBefore(banner, mainScroll.firstChild);
 	banner.querySelector("#stale-refresh-btn").addEventListener("click", () => {
 		hideStaleBanner();
 		if (onRefresh) onRefresh();
@@ -20265,12 +20271,92 @@ function startSetupFlow() {
 	$("setup-btn-begin").addEventListener("click", () => setupGoToStep(1), { once: true });
 	setupGoToStep(0);
 }
+function initSettingsPanel() {
+	const btnSettings = $("btn-settings");
+	const btnSettingsBack = $("btn-settings-back");
+	const panelContent = $("panel-content");
+	const settingsPanel = $("settings-panel");
+	$("btn-settings-mic");
+	const themeRadios = document.querySelectorAll("input[name=\"settings-theme\"]");
+	const btnSettingsSR = $("btn-settings-sr");
+	const settingsRateSlider = $("settings-tts-rate");
+	const settingsRateLabel = $("settings-rate-label");
+	function syncSRButton() {
+		const isOn = !_ttsEnabled;
+		btnSettingsSR.setAttribute("aria-pressed", String(isOn));
+		btnSettingsSR.textContent = isOn ? "On" : "Off";
+	}
+	btnSettings.addEventListener("click", () => {
+		panelContent.hidden = true;
+		settingsPanel.hidden = false;
+		syncSRButton();
+		const mainSlider = $("tts-speed");
+		if (mainSlider) {
+			settingsRateSlider.value = mainSlider.value;
+			settingsRateLabel.textContent = parseFloat(mainSlider.value).toFixed(1) + "×";
+		}
+		chrome.storage.local.get("theme", ({ theme }) => {
+			const t = theme || "dark";
+			themeRadios.forEach((r) => {
+				r.checked = r.value === t;
+			});
+		});
+		btnSettingsBack.focus();
+	});
+	btnSettingsBack.addEventListener("click", () => {
+		settingsPanel.hidden = true;
+		panelContent.hidden = false;
+		btnSettings.focus();
+	});
+	const btnGrantMic = document.getElementById("btn-settings-mic");
+	btnGrantMic.addEventListener("click", async () => {
+		try {
+			(await navigator.mediaDevices.getUserMedia({ audio: true })).getTracks().forEach((t) => t.stop());
+			chrome.storage.local.set({ micGranted: true });
+			btnGrantMic.textContent = "Access granted";
+			btnGrantMic.disabled = true;
+		} catch (err) {
+			chrome.storage.local.set({ micGranted: false });
+			if (err.name === "NotAllowedError") alert("Microphone blocked. On Windows go to Settings → Privacy & Security → Microphone and enable Chrome or Edge. Then try again.");
+		}
+	});
+	themeRadios.forEach((radio) => {
+		radio.addEventListener("change", () => {
+			const t = radio.value;
+			if (t === "light") document.documentElement.setAttribute("data-theme", "light");
+			else document.documentElement.removeAttribute("data-theme");
+			chrome.storage.local.set({ theme: t });
+		});
+	});
+	btnSettingsSR.addEventListener("click", () => {
+		$("btn-sr-mode").click();
+		syncSRButton();
+	});
+	let _settingsRateDebounce = null;
+	settingsRateSlider.addEventListener("input", () => {
+		const val = parseFloat(settingsRateSlider.value);
+		settingsRateLabel.textContent = val.toFixed(1) + "×";
+		const mainSlider = $("tts-speed");
+		const mainLabel = $("tts-speed-label");
+		if (mainSlider) mainSlider.value = val;
+		if (mainLabel) mainLabel.textContent = val.toFixed(1) + "×";
+		clearTimeout(_settingsRateDebounce);
+		_settingsRateDebounce = setTimeout(() => {
+			setRate(val);
+			chrome.storage.local.set({ tts_rate: val });
+		}, 300);
+	});
+}
 function initNormalPanel() {
 	$("normal-panel").hidden = false;
 	setupTabs();
 	setupTTSControls();
+	initSettingsPanel();
 	setupChatPanel();
 	startModelLoad();
+	const inputBar = document.getElementById("input-bar");
+	const qaTabActive = document.querySelector(".tab.active")?.dataset?.panel === "qa";
+	if (inputBar) inputBar.style.display = qaTabActive ? "" : "none";
 	chrome.tabs.query({
 		active: true,
 		currentWindow: true
@@ -20278,9 +20364,21 @@ function initNormalPanel() {
 		currentTabId = tabs[0]?.id ?? null;
 	});
 	requestCurrentPageAnalysis();
+	checkMicAvailability();
+}
+async function checkMicAvailability() {
+	try {
+		(await navigator.mediaDevices.getUserMedia({ audio: true })).getTracks().forEach((t) => t.stop());
+	} catch (err) {
+		if (btnVoice) btnVoice.hidden = true;
+		if (btnMicHeader) btnMicHeader.hidden = true;
+	}
 }
 (async () => {
 	await loadPrefs();
+	chrome.storage.local.get("theme", ({ theme }) => {
+		if (theme === "light") document.documentElement.setAttribute("data-theme", "light");
+	});
 	chrome.runtime.onMessage.addListener((msg) => {
 		if (msg.type === "PAGE_UPDATED" && msg.pageData) {
 			clearAnalysisTimeout();
@@ -20292,6 +20390,7 @@ function initNormalPanel() {
 			return;
 		}
 		if (msg.type === "PAGE_STALE") {
+			if (_ttsEnabled === false) return;
 			if (pageData) showStaleBanner(() => {
 				requestCurrentPageAnalysis({ silent: true });
 			});
@@ -20309,13 +20408,15 @@ function initNormalPanel() {
 			btnVoice.click();
 			return;
 		}
-		if (msg.type === "open-page-map") {
-			[...tabs].find((t) => t.dataset.panel === "page-map")?.click();
+		if (msg.type === "open-qna") {
+			document.querySelector("[data-panel=\"qa\"]")?.click();
+			setTimeout(() => {
+				document.getElementById("chat-input")?.focus({ preventScroll: false });
+			}, 200);
 			return;
 		}
-		if (msg.type === "open-qna") {
-			[...tabs].find((t) => t.dataset.panel === "qa")?.click();
-			setTimeout(() => chatInput?.focus(), 100);
+		if (msg.type === "toggle-sr-mode") {
+			document.getElementById("btn-sr-mode")?.click();
 			return;
 		}
 		if (msg.type !== "TAB_SWITCHED") return;
@@ -20326,6 +20427,10 @@ function initNormalPanel() {
 			voiceStatus.classList.add("hidden");
 		}
 		if (msg.type === "TAB_SWITCHED") {
+			_tabSwitching = true;
+			setTimeout(() => {
+				_tabSwitching = false;
+			}, 1500);
 			currentTabId = msg.tabId;
 			chrome.storage.session.get(`tab_${msg.tabId}`, (result) => {
 				const saved = result[`tab_${msg.tabId}`];
@@ -20399,14 +20504,15 @@ function setupTabs() {
 			tab.classList.add("active", "text-violet-600", "border-violet-500");
 			tab.classList.remove("text-slate-400", "border-transparent");
 			tab.setAttribute("aria-selected", "true");
-			const panelId = "panel-" + tab.dataset.panel;
+			const panelId = tab.getAttribute("aria-controls");
 			document.querySelectorAll(".panel").forEach((p) => {
 				p.classList.remove("active");
-				p.classList.add("hidden");
 			});
-			const activePanel = document.getElementById(panelId);
-			activePanel.classList.add("active");
-			activePanel.classList.remove("hidden");
+			const activePanel = panelId ? document.getElementById(panelId) : null;
+			if (activePanel) activePanel.classList.add("active");
+			const inputBar = document.getElementById("input-bar");
+			const isQA = tab.dataset.panel === "qa";
+			if (inputBar) inputBar.style.display = isQA ? "" : "none";
 		});
 		tab.addEventListener("keydown", (e) => {
 			const allTabs = [...tabs];
@@ -20418,6 +20524,15 @@ function setupTabs() {
 }
 function buildOutlineDOM(gistLine, outlineLines, headings) {
 	pageMapContent.innerHTML = "";
+	const hasHeadings = (headings || []).length > 0;
+	const hasOutline = (outlineLines || []).length > 0;
+	if (!!!(gistLine && gistLine.trim()) && !hasOutline && !hasHeadings) {
+		pageMapContent.style.display = "none";
+		pageMapEmpty.style.display = "";
+		const p = pageMapEmpty?.querySelector("p");
+		if (p) p.textContent = "Page map unavailable. Ask in Q&A to navigate or summarize this page.";
+		return;
+	}
 	if (gistLine) {
 		const gistCard = document.createElement("div");
 		gistCard.className = "bg-violet-950 border border-violet-900 border-l-4 border-l-violet-500 rounded-lg px-3 py-2.5 text-sm text-slate-200 leading-relaxed";
@@ -20473,13 +20588,27 @@ function buildOutlineDOM(gistLine, outlineLines, headings) {
 }
 async function renderOutline({ shouldSpeak = true } = {}) {
 	if (!pageData) return;
-	const raw = await generateOutline(pageData);
+	const status = getEngineStatus();
+	if (status === "idle" || status === "loading") {
+		pageMapContent.innerHTML = "";
+		pageMapContent.style.display = "none";
+		pageMapEmpty.style.display = "";
+		setAnalysisMessage("Loading local model…");
+		return;
+	}
+	let raw = "";
+	try {
+		raw = await generateOutline(pageData);
+	} catch {
+		raw = "";
+	}
 	_outlineFromLLM = getEngineStatus() === "ready";
-	const lines = raw.split("\n");
+	const lines = String(raw || "").split("\n");
 	let gistLine = "";
 	const outlineLines = [];
 	for (const line of lines) if (line.startsWith("GIST:")) gistLine = line.replace("GIST:", "").trim();
 	else if (line.trim().startsWith("-")) outlineLines.push(line);
+	if (!gistLine) gistLine = (pageData.gistText || pageData.title || "").toString().trim().slice(0, 240);
 	pageData.gist = gistLine;
 	_lastGistLine = gistLine;
 	_lastOutlineLines = outlineLines;
@@ -20551,6 +20680,39 @@ async function sendQuestion() {
 			return;
 		}
 	} else appendMsg("user", question);
+	const navMatch = question.match(/^(go to|navigate to|take me to|jump to|find|open|show me)\s+(.+)/i);
+	if (navMatch) {
+		const target = navMatch[2].toLowerCase().trim();
+		const heading = (pageData.headings || []).find((h) => h.text.toLowerCase().includes(target));
+		if (heading) {
+			jumpToXPath(heading.xpath);
+			appendMsg("assistant", `Jumping to "${heading.text}"`);
+			if (_ttsEnabled) speak(`Jumping to ${heading.text}`);
+			else announceToSR(`Jumping to ${heading.text}`);
+			return;
+		}
+		const element = (pageData.interactiveElements || []).find((el) => el.text.toLowerCase().includes(target));
+		if (element) {
+			chrome.runtime.sendMessage({
+				target: "content",
+				type: "ACTIVATE_ELEMENT",
+				id: element.id,
+				text: element.text
+			});
+			appendMsg("assistant", `Opening "${element.text}"`);
+			if (_ttsEnabled) speak(`Opening ${element.text}`);
+			else announceToSR(`Opening ${element.text}`);
+			return;
+		}
+		const link = (pageData.mainContentLinks || []).find((l) => l.text.toLowerCase().includes(target));
+		if (link) {
+			jumpToXPath(link.xpath);
+			appendMsg("assistant", `Jumping to "${link.text}"`);
+			if (_ttsEnabled) speak(`Jumping to ${link.text}`);
+			else announceToSR(`Jumping to ${link.text}`);
+			return;
+		}
+	}
 	const typing = appendTyping();
 	chatHistory.push({
 		role: "user",
@@ -21098,11 +21260,6 @@ async function handlePageUpdated(nextPageData, { fromCache = false, shouldSpeak 
 	if (!nextPageData) return;
 	const signature = getPageSignature(nextPageData);
 	if (signature && signature === _lastRenderedSignature) return;
-	if (getEngineStatus() !== "ready") {
-		pageData = nextPageData;
-		window.currentPageData = pageData;
-		return;
-	}
 	if (forceReplace || !pageData || fromCache || pageData.url !== nextPageData.url) {
 		clearOutline();
 		pageData = nextPageData;

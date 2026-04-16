@@ -48,18 +48,19 @@
       },
       "description": "Activate voice input"
     },
-    "open-page-map": {
-      "suggested_key": {
-        "default": "Alt+Shift+M"
-      },
-      "description": "Switch to Page Map tab"
-    },
     "open-qna": {
       "suggested_key": {
         "default": "Alt+Shift+Q",
         "mac": "Alt+Shift+Q"
       },
       "description": "Switch to Q&A tab and focus input"
+    },
+    "toggle-sr-mode": {
+      "suggested_key": {
+        "default": "Alt+Shift+R",
+        "mac": "Alt+Shift+R"
+      },
+      "description": "Toggle Screen Agent SR mode"
     }
   },
   "content_scripts": [
