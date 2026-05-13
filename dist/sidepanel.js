@@ -19588,6 +19588,208 @@ var FALLBACK_MODEL_ID = "Llama-3.2-1B-Instruct-q4f32_1-MLC";
 var engine = null;
 var engineStatus = "idle";
 var _loadingPromise = null;
+var TOOL_CALLING_MODELS = new Set([
+	"Hermes-2-Pro-Llama-3-8B-q4f16_1-MLC",
+	"Hermes-2-Pro-Llama-3-8B-q4f32_1-MLC",
+	"Hermes-3-Llama-3.1-8B-q4f16_1-MLC",
+	"Hermes-3-Llama-3.1-8B-q4f32_1-MLC",
+	"Hermes-2-Pro-Mistral-7B-q4f16_1-MLC"
+]);
+var TOOLS_SCHEMA = [{
+	type: "function",
+	function: {
+		name: "activate_element",
+		description: "Activate an interactive element on the page — click a button, follow a link, toggle a checkbox. Use when the user wants to DO something (click, open, toggle, submit, switch, enable, disable, close, delete, navigate). Match intent to the element label by meaning, not exact words.",
+		parameters: {
+			type: "object",
+			properties: { id: {
+				type: "string",
+				description: "The id of the element to activate, from the current turn's element list."
+			} },
+			required: ["id"],
+			additionalProperties: false
+		}
+	}
+}, {
+	type: "function",
+	function: {
+		name: "describe_page",
+		description: "Answer the user's question about the page without performing any action. Use when the user wants to KNOW something.",
+		parameters: {
+			type: "object",
+			properties: { query: {
+				type: "string",
+				description: "The user's question."
+			} },
+			required: ["query"],
+			additionalProperties: false
+		}
+	}
+}];
+var SYSTEM_ROUTER_NATIVE = `You help a blind or low-vision user interact with a web page.
+
+DECISION RULE:
+- If the user wants to DO something (click, open, toggle, submit, switch, enable, disable, close, delete, navigate), call activate_element.
+- If the user wants to KNOW something (what is on the page, what a button does, where something is), call describe_page.
+
+MATCHING RULE:
+Match the user's intent to the element's label by meaning, not exact words.
+- "Turn on dark mode" matches an element labeled "Toggle dark mode"
+- "Open the menu" matches an element labeled "Show menu"
+
+Only use ids from the current turn's element list. Do not guess ids.
+If no element matches, call describe_page.
+Respond with a tool call only. Do not add explanatory text.`;
+function buildManualSystemPrompt(elements) {
+	return `You are a helpful assistant that can call relevant functions, when appropriate.
+If a user query can be answered using one of the tools listed under 'Available tools', utilize them as described under 'Instructions on tool use'. If none of the listed tools are relevant to respond to the user, ignore the tools and respond naturally in plain language.
+
+# Available tools
+- The JSON below lists the functions available to you.
+
+\`\`\`json
+${JSON.stringify(TOOLS_SCHEMA, null, 2)}
+\`\`\`
+
+# Interactive elements on this page
+${elements.map((e) => `- id: ${e.id} | label: ${e.label} | role: ${e.role}`).join("\n")}
+
+# Instructions on tool use
+If you choose to call one of the functions available to you, ONLY reply in the following format:
+  <function>{"name": function name, "parameters": dictionary of argument name and its value}</function>
+
+Here is an example:
+  <function>{"name": "activate_element", "parameters": {"id": "sa-1"}}</function>
+
+Reminder:
+- Function calls MUST follow the specified format and use BOTH <function> and </function>.
+- Required parameters MUST be specified.
+- Only call one function at a time.
+- When calling a function, do NOT say anything else. ONLY display the function call in the specified format.
+- Do not ask for the user's permission to make the function call. Use your judgement and make the call when appropriate.
+- Put the entire function call reply on one line.
+- Match the user's intent to the element label by meaning, not exact words. "Turn on dark mode" matches "Toggle dark mode".
+- Only use ids from the Interactive elements list above. Do not guess ids.`;
+}
+function extractJsonFromFunctionTags(textContent) {
+	const match = /<function>(.*?)<\/function>/s.exec(textContent);
+	if (match) try {
+		return JSON.parse(match[1]);
+	} catch {
+		return null;
+	}
+	return null;
+}
+async function routeNative(utterance, elements, history) {
+	const userContent = `Interactive elements on this page:
+${elements.map((e) => `- id: ${e.id} | label: ${e.label} | role: ${e.role}`).join("\n")}
+
+User said: "${utterance}"`;
+	console.log("[LLM] routeNative");
+	console.log("utterance", utterance);
+	const message = (await engine.chat.completions.create({
+		messages: [
+			{
+				role: "system",
+				content: SYSTEM_ROUTER_NATIVE
+			},
+			...history.slice(-6),
+			{
+				role: "user",
+				content: userContent
+			}
+		],
+		tools: TOOLS_SCHEMA,
+		tool_choice: "auto",
+		temperature: .1,
+		max_tokens: 100
+	})).choices[0].message;
+	if (message.tool_calls && message.tool_calls.length > 0) {
+		const call = message.tool_calls[0];
+		let args;
+		try {
+			args = JSON.parse(call.function.arguments);
+		} catch {
+			return {
+				fallback: true,
+				reason: "bad_json"
+			};
+		}
+		return {
+			tool: call.function.name,
+			args
+		};
+	}
+	if (message.content) return {
+		tool: null,
+		content: message.content.trim()
+	};
+	return {
+		fallback: true,
+		reason: "empty_response"
+	};
+}
+async function routeManual(utterance, elements, history) {
+	const systemPrompt = buildManualSystemPrompt(elements);
+	const raw = (await engine.chat.completions.create({
+		messages: [
+			{
+				role: "system",
+				content: systemPrompt
+			},
+			...history.slice(-6),
+			{
+				role: "user",
+				content: utterance
+			}
+		],
+		temperature: .1,
+		max_tokens: 150
+	})).choices[0].message.content?.trim() || "";
+	console.log("[Router] raw output:", raw);
+	let result = extractJsonFromFunctionTags(raw);
+	if (!result) {
+		const fallbackMatch = raw.match(/<function>(\{.*)/s);
+		if (fallbackMatch) try {
+			result = JSON.parse(fallbackMatch[1].replace(/<\/function>.*$/s, ""));
+		} catch {
+			result = null;
+		}
+	}
+	if (result?.name === "activate_element" && result?.parameters?.id) return {
+		tool: "activate_element",
+		args: { id: result.parameters.id }
+	};
+	if (result?.name === "describe_page" && result?.parameters?.query) return {
+		tool: "describe_page",
+		args: { query: result.parameters.query }
+	};
+	if (raw && !result) return {
+		tool: null,
+		content: raw
+	};
+	return {
+		fallback: true,
+		reason: "no_function_call"
+	};
+}
+async function routeUtterance(utterance, elements, history = []) {
+	if (engineStatus !== "ready" || !engine) return {
+		fallback: true,
+		reason: "engine_not_ready"
+	};
+	try {
+		const { modelId } = await new Promise((r) => chrome.storage.local.get("modelId", r));
+		if (TOOL_CALLING_MODELS.has(modelId)) return await routeNative(utterance, elements, history);
+		else return await routeManual(utterance, elements, history);
+	} catch (err) {
+		console.warn("[ScreenAgent/LLM] routing failed", err);
+		return {
+			fallback: true,
+			reason: "error"
+		};
+	}
+}
 function getEngineStatus() {
 	return engineStatus;
 }
@@ -19754,7 +19956,6 @@ async function answerQuestion(question, pageData, history = []) {
 }
 /**
 * Generate a 2-3 sentence summary of a linked page for a blind user.
-* pageData: { title, gistText, … }
 */
 async function generateLinkPreview(pageData) {
 	const prompt = `You are summarizing a webpage for a blind user who wants to decide if they should visit it.
@@ -19796,16 +19997,10 @@ function buildOutlinePrompt(pageData) {
 	const headingLines = pageData.headings.slice(0, 20).map((h) => `${"  ".repeat(h.level - 1)}H${h.level}: ${h.text}`).join("\n");
 	return `Page title: ${pageData.title}\nURL: ${pageData.url}\n\nHeadings:\n${headingLines}\n\nFirst 800 chars of main content:\n${pageData.gistText.slice(0, 800)}`;
 }
-/**
-* Heuristic outline when LLM is unavailable.
-*/
 function heuristicOutline(pageData) {
 	const lines = pageData.headings.slice(0, 8).map((h) => `${"  ".repeat(Math.max(0, h.level - 1))}- ${h.text}`).join("\n");
 	return `GIST: This page contains: ${pageData.gistText.slice(0, 120).replace(/\n/g, " ") + "…"}\nOUTLINE:\n${lines || "- (No headings found)"}`;
 }
-/**
-* Naïve keyword-overlap retrieval
-*/
 function retrieveSegments(query, segments, topK) {
 	if (!segments || segments.length === 0) return [];
 	const qWords = tokenize(query);
@@ -19905,14 +20100,19 @@ function init(onResult, onEnd) {
 	_onResult = onResult;
 	_onEnd = onEnd;
 }
-async function startListening() {
-	if (_active) return;
+async function requestMicPermission() {
 	try {
 		(await navigator.mediaDevices.getUserMedia({ audio: true })).getTracks().forEach((t) => t.stop());
+		return { granted: true };
 	} catch (err) {
-		_onEnd && _onEnd(null, err.name || "not-allowed");
-		return;
+		return {
+			granted: false,
+			error: err.name
+		};
 	}
+}
+async function startListening() {
+	if (_active) return;
 	if (!("SpeechRecognition" in window || "webkitSpeechRecognition" in window)) {
 		_onEnd && _onEnd(null, "Speech recognition not supported in this browser.");
 		return;
@@ -19946,6 +20146,33 @@ function stopListening() {
 }
 //#endregion
 //#region src/ui/sidepanel.js
+var QUESTION_SHAPE = /^\s*(what|where|which|how|why|when|who|whose|is|are|was|were|do|does|did|can|could|should|would|will|may|might)\b/i;
+var INFORMATIONAL_PHRASES = [
+	"tell me",
+	"let me know",
+	"any idea",
+	"do i need",
+	"is there",
+	"are there"
+];
+var DESTRUCTIVE_LABELS = [
+	"cancel",
+	"close",
+	"delete",
+	"back",
+	"dismiss",
+	"discard",
+	"remove",
+	"sign out",
+	"log out",
+	"logout",
+	"sign-out"
+];
+function isQuestionShapedUtterance(utterance) {
+	if (QUESTION_SHAPE.test(utterance)) return true;
+	const lower = utterance.toLowerCase();
+	return INFORMATIONAL_PHRASES.some((phrase) => lower.includes(phrase));
+}
 function safeAnnounce(msg, priority) {
 	if (_tabSwitching) return;
 	if (!_ttsEnabled) return;
@@ -20166,31 +20393,37 @@ async function setupGoToStep(n) {
 function setupMicStep() {
 	const statusEl = $("setup-mic-status");
 	const retryBtn = $("setup-btn-mic-retry");
-	$("setup-btn-mic-skip").addEventListener("click", () => {
+	const skipBtn = $("setup-btn-mic-skip");
+	const isMac = navigator.platform.toUpperCase().includes("MAC");
+	skipBtn.addEventListener("click", () => {
 		chrome.storage.local.set({ micGranted: false });
 		setupGoToStep(2);
 	}, { once: true });
-	function requestMic() {
-		navigator.mediaDevices.getUserMedia({ audio: true }).then((stream) => {
-			stream.getTracks().forEach((t) => t.stop());
+	async function requestMic() {
+		const { granted, error } = await requestMicPermission();
+		if (granted) {
 			chrome.storage.local.set({ micGranted: true });
 			statusEl.textContent = "Microphone access granted.";
 			setupSpeak("Microphone access granted. Moving on.");
 			setTimeout(() => setupGoToStep(2), 1800);
-		}).catch((err) => {
-			chrome.storage.local.set({ micGranted: false });
-			let msg = "Microphone access denied.";
-			if (err.name === "NotAllowedError") msg += " If you already clicked Allow, check Windows Settings → Privacy & Security → Microphone and make sure Chrome or Edge is toggled on. Then click Retry.";
-			statusEl.textContent = msg;
-			setupSpeak("Microphone access was denied. Press Retry microphone to try again, or Continue without microphone to skip.");
-			retryBtn.hidden = false;
-			setTimeout(() => retryBtn.focus(), 50);
-			retryBtn.addEventListener("click", () => {
-				retryBtn.hidden = true;
-				statusEl.textContent = "";
-				requestMic();
-			}, { once: true });
-		});
+			return;
+		}
+		chrome.storage.local.set({ micGranted: false });
+		let msg = "Microphone access denied.";
+		if (error === "NotAllowedError") {
+			if (isMac) msg += " On macOS go to System Settings → Privacy & Security → Microphone and make sure Chrome is toggled on. Then click Retry.";
+			else msg += " On Windows go to Settings → Privacy & Security → Microphone and make sure Chrome or Edge is toggled on. Then click Retry.";
+			msg += " You may also need to allow microphone at chrome://settings/content/microphone";
+		}
+		statusEl.textContent = msg;
+		setupSpeak("Microphone access was denied. Press Retry microphone to try again, or Continue without microphone to skip.");
+		retryBtn.hidden = false;
+		setTimeout(() => retryBtn.focus(), 50);
+		retryBtn.addEventListener("click", () => {
+			retryBtn.hidden = true;
+			statusEl.textContent = "";
+			requestMic();
+		}, { once: true });
 	}
 	requestMic();
 }
@@ -20381,6 +20614,11 @@ async function checkMicAvailability() {
 	});
 	chrome.runtime.onMessage.addListener((msg) => {
 		if (msg.type === "PAGE_UPDATED" && msg.pageData) {
+			console.log("[Stale-Debug] PAGE_UPDATED received", {
+				reason: msg.reason,
+				fromCache: msg.fromCache,
+				url: msg.pageData?.url
+			});
 			clearAnalysisTimeout();
 			handlePageUpdated(msg.pageData, {
 				fromCache: !!msg.fromCache,
@@ -20390,10 +20628,16 @@ async function checkMicAvailability() {
 			return;
 		}
 		if (msg.type === "PAGE_STALE") {
-			if (_ttsEnabled === false) return;
-			if (pageData) showStaleBanner(() => {
-				requestCurrentPageAnalysis({ silent: true });
+			console.log("[Stale-Debug] PAGE_STALE received from background", {
+				reason: msg.reason,
+				hasPageData: !!pageData
 			});
+			if (pageData) {
+				showStaleBanner(() => {
+					requestCurrentPageAnalysis({ silent: true });
+				});
+				if (_ttsEnabled === false) return;
+			}
 			return;
 		}
 		if (msg.type === "ANALYSIS_FAILED") {
@@ -20441,6 +20685,10 @@ async function checkMicAvailability() {
 					restoreChatHistory(saved.chatHistory);
 					renderNavPanel(true);
 					if (_ttsEnabled && !_answerRecentlySpoken) speak("Welcome back. This page was analyzed earlier. Your previous conversation is here.");
+					requestCurrentPageAnalysis({
+						silent: true,
+						shouldSpeak: false
+					});
 				} else {
 					chatHistory = [];
 					_lastGistLine = "";
@@ -20667,6 +20915,7 @@ function setupChatPanel() {
 	});
 }
 async function sendQuestion() {
+	console.log("[Router] sendQuestion called");
 	const question = chatInput.value.trim();
 	if (!question) return;
 	chatInput.value = "";
@@ -20680,7 +20929,87 @@ async function sendQuestion() {
 			return;
 		}
 	} else appendMsg("user", question);
-	const navMatch = question.match(/^(go to|navigate to|take me to|jump to|find|open|show me)\s+(.+)/i);
+	const primary = (pageData.interactiveElements || []).filter((e) => e.tier === "primary").map((e) => ({
+		id: e.id,
+		label: e.text,
+		role: e.role
+	}));
+	console.log("[Router] sending elements:", primary.map((e) => e.label));
+	const routed = await routeUtterance(question, primary, chatHistory);
+	console.log("[Router] result:", routed);
+	const questionShaped = isQuestionShapedUtterance(question);
+	if (questionShaped) console.log("[Safety] Question-shape detected, forcing answer path:", question);
+	if (!questionShaped && routed.tool === "activate_element") {
+		const element = (pageData.interactiveElements || []).find((e) => e.id === routed.args.id);
+		if (element) if (!activateElementViaContent(element.id, element.text, "tool_calling", question)) {} else {
+			appendMsg("assistant", `Activated “${element.text}”.`);
+			if (_ttsEnabled) speak(`Activating ${element.text}`);
+			else announceToSR(`Activating ${element.text}`);
+			chatHistory.push({
+				role: "user",
+				content: question
+			});
+			chatHistory.push({
+				role: "assistant",
+				content: `Activated "${element.text}".`
+			});
+			saveTabState(currentTabId, {
+				url: pageData?.url,
+				pageData,
+				chatHistory,
+				outlineLines: _lastOutlineLines,
+				gistLine: _lastGistLine
+			});
+			return;
+		}
+	}
+	if (routed.tool === "describe_page") {
+		const query = routed.args?.query || question;
+		const typing = appendTyping();
+		chatHistory.push({
+			role: "user",
+			content: query
+		});
+		safeAnnounce("Answering your question.", "polite");
+		try {
+			const { answer, sourceText, sourceXPath } = await answerQuestion(query, pageData, chatHistory);
+			typing.remove();
+			appendMsg("assistant", answer, sourceText, sourceXPath);
+			chatHistory.push({
+				role: "assistant",
+				content: answer,
+				sourceText,
+				sourceXPath
+			});
+			if (chatHistory.length >= 20) chatHistory = chatHistory.slice(-20);
+			if (_ttsEnabled) {
+				_answerRecentlySpoken = true;
+				speak(answer, { interrupt: true });
+				setTimeout(() => {
+					_answerRecentlySpoken = false;
+				}, 8e3);
+			} else {
+				_answerRecentlySpoken = true;
+				announceToSR(answer);
+				setTimeout(() => {
+					_answerRecentlySpoken = false;
+				}, 8e3);
+			}
+			saveTabState(currentTabId, {
+				url: pageData?.url,
+				pageData,
+				chatHistory,
+				outlineLines: _lastOutlineLines,
+				gistLine: _lastGistLine
+			});
+		} catch (err) {
+			typing.remove();
+			appendMsg("assistant", "Sorry, something went wrong answering that question.");
+			safeAnnounce("Could not find an answer on this page.", "assertive");
+		}
+		return;
+	}
+	const navMatch = !questionShaped ? question.match(/^(go to|navigate to|take me to|jump to|find|open|show me)\s+(.+)/i) : null;
 	if (navMatch) {
 		const target = navMatch[2].toLowerCase().trim();
 		const heading = (pageData.headings || []).find((h) => h.text.toLowerCase().includes(target));
@@ -20692,13 +21021,7 @@ async function sendQuestion() {
 			return;
 		}
 		const element = (pageData.interactiveElements || []).find((el) => el.text.toLowerCase().includes(target));
-		if (element) {
-			chrome.runtime.sendMessage({
-				target: "content",
-				type: "ACTIVATE_ELEMENT",
-				id: element.id,
-				text: element.text
-			});
+		if (element) if (!activateElementViaContent(element.id, element.text, "nav_pattern", question)) {} else {
 			appendMsg("assistant", `Opening "${element.text}"`);
 			if (_ttsEnabled) speak(`Opening ${element.text}`);
 			else announceToSR(`Opening ${element.text}`);
@@ -20840,12 +21163,7 @@ function renderNavPanel(silent = false) {
 			chip.setAttribute("aria-label", `Key action: ${link.text}`);
 			chip.addEventListener("click", () => {
 				if (link.id) {
-					chrome.runtime.sendMessage({
-						target: "content",
-						type: "ACTIVATE_ELEMENT",
-						id: link.id,
-						text: link.text
-					});
+					activateElementViaContent(link.id, link.text, "page_map_key_action");
 					if (_ttsEnabled) speak("Opening " + link.text);
 					return;
 				}
@@ -20920,16 +21238,12 @@ function renderNavPanel(silent = false) {
 		function makeNavChip(item) {
 			const btn = document.createElement("button");
 			btn.className = "nav-chip text-xs px-3 py-1.5 rounded-full border border-[#333333] text-slate-300 bg-[#2a2a2a] hover:bg-violet-600 hover:text-white hover:border-violet-600 transition-colors cursor-pointer";
-			btn.textContent = item.text.length > 50 ? item.text.slice(0, 50) + "…" : item.text;
-			btn.title = item.text;
-			btn.setAttribute("aria-label", item.text);
+			const label = item.state && !item.themeSuppressStateBadge ? `${item.text} (${item.state})` : item.text;
+			btn.textContent = label.length > 50 ? label.slice(0, 50) + "…" : label;
+			btn.title = label;
+			btn.setAttribute("aria-label", label);
 			btn.addEventListener("click", () => {
-				chrome.runtime.sendMessage({
-					target: "content",
-					type: "ACTIVATE_ELEMENT",
-					id: item.id,
-					text: item.text
-				});
+				activateElementViaContent(item.id, item.text, "page_map_interactive");
 				safeAnnounce(`Opening ${item.text}`);
 			});
 			return btn;
@@ -21051,6 +21365,86 @@ function renderNavPanel(silent = false) {
 		});
 		details.appendChild(chips);
 	}
+}
+/** Brief delay before reading ARIA pressed/checked — many sites flip state on the next frame. */
+var ACTIVATION_TOGGLE_PATCH_DELAY_MS = 450;
+/** In-page clicks should not rerun full extraction; only merge toggle state into the tapped item. */
+function patchActivatedElementToggleState(id, text) {
+	chrome.runtime.sendMessage({
+		target: "content",
+		type: "QUERY_TOGGLE_STATE",
+		id,
+		text
+	}, (resp) => {
+		if (chrome.runtime.lastError || !resp?.ok) return;
+		if (!pageData?.interactiveElements) return;
+		const idx = pageData.interactiveElements.findIndex((e) => e.id === id);
+		if (idx === -1) return;
+		const next = resp.state ?? null;
+		if ((pageData.interactiveElements[idx].state ?? null) === next) return;
+		pageData.interactiveElements[idx] = {
+			...pageData.interactiveElements[idx],
+			state: next
+		};
+		renderNavPanel(true);
+		saveTabState(currentTabId, {
+			url: pageData?.url,
+			pageData,
+			chatHistory,
+			outlineLines: _lastOutlineLines,
+			gistLine: _lastGistLine
+		});
+	});
+}
+function labelHasDestructiveWord(label) {
+	const text = (label || "").toLowerCase();
+	const tokens = text.split(/[\s\-_/.,()!?]+/).filter(Boolean);
+	for (const d of DESTRUCTIVE_LABELS) if (d.includes(" ")) {
+		if (text.includes(d)) return d;
+	} else if (tokens.includes(d)) return d;
+	return null;
+}
+function utteranceNamesWord(utterance, word) {
+	const text = (utterance || "").toLowerCase();
+	if (word.includes(" ")) return text.includes(word);
+	return text.split(/[\s\-_/.,()!?]+/).filter(Boolean).includes(word);
+}
+/**
+* Side panel DevTools console: shows what we asked the tab to activate.
+* The actual click runs in content.js — open DevTools on the **web page tab** for `[Screen Agent] ...` logs there too.
+*/
+function activateElementViaContent(id, text, reason = "ui", utterance = null) {
+	if (utterance != null && !reason.startsWith("page_map_")) {
+		const matched = labelHasDestructiveWord(text);
+		if (matched && !utteranceNamesWord(utterance, matched)) {
+			console.log("[Safety] Blocked destructive activation:", {
+				label: text,
+				utterance,
+				matched,
+				reason
+			});
+			return false;
+		}
+	}
+	console.log("[Screen Agent] ACTIVATE_ELEMENT request", {
+		reason,
+		id,
+		label: text ?? ""
+	});
+	chrome.runtime.sendMessage({
+		target: "content",
+		type: "ACTIVATE_ELEMENT",
+		id,
+		text
+	}, (resp) => {
+		if (chrome.runtime.lastError) {
+			console.warn("[Screen Agent] ACTIVATE_ELEMENT relay error:", chrome.runtime.lastError.message);
+			return;
+		}
+		console.log("[Screen Agent] ACTIVATE_ELEMENT result", resp);
+		if (resp?.success && resp.method === "click") setTimeout(() => patchActivatedElementToggleState(id, text), ACTIVATION_TOGGLE_PATCH_DELAY_MS);
+	});
+	return true;
 }
 async function extractFromPage() {
 	return new Promise((resolve) => {
@@ -21247,10 +21641,11 @@ function clearAnalysisTimeout() {
 }
 function getPageSignature(data) {
 	if (!data?.url) return null;
-	const headingSig = (data.headings || []).slice(0, 3).map((h) => h.text).join("|");
-	const actionSig = (data.keyActionLinks || []).slice(0, 3).map((a) => a.text).join("|");
+	const headingSig = (data.headings || []).slice(0, 5).map((h) => h.text).join("|");
+	const actionSig = (data.keyActionLinks || []).slice(0, 5).map((a) => a.text).join("|");
 	const linkCount = (data.mainContentLinks || data.links || []).length;
-	return `${data.url}::${headingSig}::${actionSig}::${linkCount}`;
+	const linkBucket = Math.floor(linkCount / 5);
+	return `${data.url}::${headingSig}::${actionSig}::${linkBucket}`;
 }
 function setAnalysisMessage(text) {
 	const p = pageMapEmpty?.querySelector("p");
@@ -21259,7 +21654,16 @@ function setAnalysisMessage(text) {
 async function handlePageUpdated(nextPageData, { fromCache = false, shouldSpeak = true, forceReplace = false } = {}) {
 	if (!nextPageData) return;
 	const signature = getPageSignature(nextPageData);
-	if (signature && signature === _lastRenderedSignature) return;
+	console.log("[Stale-Debug] handlePageUpdated", {
+		url: nextPageData?.url,
+		forceReplace,
+		fromCache,
+		prevSignature: _lastRenderedSignature,
+		newSignature: signature,
+		signaturesMatch: signature === _lastRenderedSignature,
+		willEarlyReturn: !forceReplace && signature && signature === _lastRenderedSignature
+	});
+	if (!forceReplace && signature && signature === _lastRenderedSignature) return;
 	if (forceReplace || !pageData || fromCache || pageData.url !== nextPageData.url) {
 		clearOutline();
 		pageData = nextPageData;
@@ -21269,6 +21673,18 @@ async function handlePageUpdated(nextPageData, { fromCache = false, shouldSpeak 
 		renderNavPanel(true);
 		return;
 	}
+	console.log("[Stale-Debug] Banner WILL show. Diff:", {
+		prevUrl: pageData?.url,
+		newUrl: nextPageData?.url,
+		prevHeadings: (pageData?.headings || []).slice(0, 3).map((h) => h.text),
+		newHeadings: (nextPageData?.headings || []).slice(0, 3).map((h) => h.text),
+		prevKeyActions: (pageData?.keyActionLinks || []).slice(0, 3).map((a) => a.text),
+		newKeyActions: (nextPageData?.keyActionLinks || []).slice(0, 3).map((a) => a.text),
+		prevLinkCount: (pageData?.mainContentLinks || pageData?.links || []).length,
+		newLinkCount: (nextPageData?.mainContentLinks || nextPageData?.links || []).length,
+		prevPrimaryIE: (pageData?.interactiveElements || []).filter((e) => e.tier === "primary").slice(0, 12).map((e) => `${e.text}:${e.state || ""}`),
+		newPrimaryIE: (nextPageData?.interactiveElements || []).filter((e) => e.tier === "primary").slice(0, 12).map((e) => `${e.text}:${e.state || ""}`)
+	});
 	_pendingPageData = nextPageData;
 	showStaleBanner(() => {
 		pageData = _pendingPageData;
@@ -21280,7 +21696,7 @@ async function handlePageUpdated(nextPageData, { fromCache = false, shouldSpeak 
 		safeAnnounce("Page refreshed.");
 	});
 }
-function requestCurrentPageAnalysis({ silent = false } = {}) {
+function requestCurrentPageAnalysis({ silent = false, shouldSpeak = true } = {}) {
 	clearAnalysisTimeout();
 	if (!silent) setAnalysisMessage("Analyzing the current page…");
 	_analysisTimeout = setTimeout(async () => {
@@ -21288,7 +21704,7 @@ function requestCurrentPageAnalysis({ silent = false } = {}) {
 		const extracted = await extractFromPage();
 		if (extracted) {
 			handlePageUpdated(extracted, {
-				shouldSpeak: true,
+				shouldSpeak,
 				forceReplace: true
 			});
 			return;
@@ -21307,7 +21723,7 @@ function requestCurrentPageAnalysis({ silent = false } = {}) {
 			clearAnalysisTimeout();
 			await handlePageUpdated(resp.pageData, {
 				fromCache: !!resp.fromCache,
-				shouldSpeak: true,
+				shouldSpeak,
 				forceReplace: true
 			});
 		} else if (resp?.ok === false) {

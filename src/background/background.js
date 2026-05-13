@@ -4,6 +4,8 @@
 
 import { initTabListeners } from './tabs.js';
 
+
+
 // Open Side Panel when the extension icon is clicked
 chrome.action.onClicked.addListener((tab) => {
   chrome.sidePanel.open({ windowId: tab.windowId });
@@ -16,6 +18,11 @@ chrome.action.onClicked.addListener((tab) => {
 // tabId → { url, pageData, timestamp }
 const extractionCache = new Map();
 const analyzeDebounce = new Map(); // tabId → last analyze timestamp
+
+// Tier-2 CONTENT_MUTATED can fire every ~5 s on noisy SPA/docs; cap silent re-analysis.
+const TIER2_REANALYZE_MIN_MS = 20000;
+const lastTier2ContentAnalyzeOkAt = new Map(); // tabId → ts after successful extract
+const tier2AnalyzeInFlight = new Set(); // tabId
 
 function isExtractableUrl(url) {
   return url &&
@@ -32,10 +39,13 @@ function isExtractableUrl(url) {
  * Replaces the old triggerExtraction so every code path is consistent.
  */
 
-async function analyzeTab(tabId, reason) {
+async function analyzeTab(tabId, reason, { forceFresh = false } = {}) {
   try {
     const tab = await chrome.tabs.get(tabId);
-    if (!isExtractableUrl(tab.url)) return { pageData: null, fromCache: false, wasAnalyzedBefore: false };
+
+    if (!isExtractableUrl(tab.url)) {
+      return { pageData: null, fromCache: false, wasAnalyzedBefore: false };
+    }
 
     const cached = extractionCache.get(tabId);
     const wasAnalyzedBefore = !!(cached?.url === tab.url);
@@ -43,16 +53,28 @@ async function analyzeTab(tabId, reason) {
     // Tab activated with same URL → serve cache, no re-extraction needed
     if (reason === 'tab_activated' && cached?.url === tab.url) {
       chrome.runtime.sendMessage({
-        type: 'PAGE_UPDATED', tabId, pageData: cached.pageData, fromCache: true, wasAnalyzedBefore : true
+        type: 'PAGE_UPDATED',
+        tabId,
+        pageData: cached.pageData,
+        fromCache: true,
+        wasAnalyzedBefore: true,
       }).catch(() => {});
       return { pageData: cached.pageData, fromCache: true, wasAnalyzedBefore: true };
     }
 
     // Debounce: skip if extracted same tab+url within 3 s
-    if (cached?.url === tab.url && Date.now() - cached.timestamp < 3000) {
+    if (!forceFresh && cached?.url === tab.url && Date.now() - cached.timestamp < 3000) {
       chrome.runtime.sendMessage({
-        type: 'PAGE_UPDATED', tabId, pageData: cached.pageData, fromCache: true
+        type: 'PAGE_UPDATED',
+        tabId,
+        pageData: cached.pageData,
+        fromCache: true,
       }).catch(() => {});
+      // Tier 2 invoked us but extraction is pointless — still advances throttle so
+      // MutationObserver pings do not hammer this branch every ~5 s.
+      if (reason === 'content_updated') {
+        lastTier2ContentAnalyzeOkAt.set(tabId, Date.now());
+      }
       return { pageData: cached.pageData, fromCache: true, wasAnalyzedBefore };
     }
 
@@ -84,17 +106,34 @@ async function analyzeTab(tabId, reason) {
 
     if (!pageData) {
       chrome.runtime.sendMessage({
-        type: 'ANALYSIS_FAILED', tabId, reason: 'extraction_failed'
+        type: 'ANALYSIS_FAILED',
+        tabId,
+        reason: 'extraction_failed',
       }).catch(() => {});
+      console.warn('[ScreenAgent] extraction failed after 3 attempts', { tabId, reason });
       return { pageData: null, fromCache: false, wasAnalyzedBefore };
     }
 
-    extractionCache.set(tabId, { url: tab.url, pageData, timestamp: Date.now() });
+    const analyzedAt = Date.now();
+    extractionCache.set(tabId, { url: tab.url, pageData, timestamp: analyzedAt });
+
+    if (reason === 'content_updated') {
+      lastTier2ContentAnalyzeOkAt.set(tabId, analyzedAt);
+    } else {
+      lastTier2ContentAnalyzeOkAt.delete(tabId);
+    }
+
     chrome.runtime.sendMessage({
-      type: 'PAGE_UPDATED', tabId, pageData, url: tab.url, reason
+      type: 'PAGE_UPDATED',
+      tabId,
+      pageData,
+      url: tab.url,
+      reason,
     }).catch(() => {});
     return { pageData, fromCache: false, wasAnalyzedBefore };
-  } catch (e) { /* tab closed or inaccessible */ }
+  } catch (e) {
+    /* tab closed or inaccessible */
+  }
   return { pageData: null, fromCache: false, wasAnalyzedBefore: false };
 }
 
@@ -142,10 +181,12 @@ chrome.tabs.onActivated.addListener(({ tabId }) => {
 });
 
 // Clear cache when tab is closed
-chrome.tabs.onRemoved.addListener(tabId => {
+chrome.tabs.onRemoved.addListener((tabId) => {
   extractionCache.delete(tabId);
   analyzeDebounce.delete(tabId);
   spaNavigating.delete(tabId);
+  lastTier2ContentAnalyzeOkAt.delete(tabId);
+  tier2AnalyzeInFlight.delete(tabId);
 });
 
 chrome.runtime.onInstalled.addListener(async (details) => {
@@ -211,6 +252,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         sendResponse({ ok: false, pageData: null, error: 'No active tab' });
         return;
       }
+      // Do not forceFresh: tab_activated + panel open in quick succession should
+      // hit the 3 s same-URL debounce and avoid a redundant EXTRACT_PAGE pass.
       const analysis = await analyzeTab(tabs[0].id, 'panel_opened');
       sendResponse({
         ok: !!analysis.pageData,
@@ -230,7 +273,16 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
     // Tier 0: suppress while an SPA navigation is still in progress
     const lastSpa = spaNavigating.get(tabId);
-    if (lastSpa && Date.now() - lastSpa < 5000) return;
+    if (lastSpa && Date.now() - lastSpa < 5000) {
+      console.log('[Background-Debug] Content change received', {
+        tabId,
+        sinceLastExtract: (c => (c ? Date.now() - c.timestamp : null))(extractionCache.get(tabId)),
+        willTriggerStale: false,
+        willTriggerSilentReextract: false,
+        tierChosen: 'tier0-spa-suppressed',
+      });
+      return;
+    }
 
     const cached = extractionCache.get(tabId);
     const age = cached ? Date.now() - cached.timestamp : Infinity;
@@ -238,20 +290,34 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     if (age < 2000) {
       // Tier 1: within 2 s of a fresh analysis — page still settling
       // (JS bundles evaluating, web-component constructors running). Suppress.
+      console.log('[Background-Debug] Content change received', { tabId, sinceLastExtract: age, willTriggerStale: false, willTriggerSilentReextract: false, tierChosen: 'tier1-settling-suppressed' });
       return;
     }
 
     if (age < 30000) {
-      // Tier 2: 2–30 s after analysis — async components (e.g. d2l-my-courses
-      // fetching course enrolments) just finished rendering. Silently
-      // re-extract so the panel updates automatically, no banner needed.
-      extractionCache.delete(tabId); // bypass 3-s cache, force fresh extraction
-      analyzeTab(tabId, 'content_updated');
+      // Tier 2: 2–30 s after analysis — async components (e.g. d2l-my-courses)
+      // may still be rendering; doc sites often stream DOM forever. Rate-limit so
+      // we do not burn EXTRACT_PAGE on every MutationObserver ping (~5 s).
+      const nowMs = Date.now();
+      const lastOk = lastTier2ContentAnalyzeOkAt.get(tabId);
+      if (
+        tier2AnalyzeInFlight.has(tabId) ||
+        (lastOk !== undefined && nowMs - lastOk < TIER2_REANALYZE_MIN_MS)
+      ) {
+        console.log('[Background-Debug] Content change received', { tabId, sinceLastExtract: age, willTriggerStale: false, willTriggerSilentReextract: false, tierChosen: 'tier2-rate-limited-suppressed' });
+        return;
+      }
+      console.log('[Background-Debug] Content change received', { tabId, sinceLastExtract: age, willTriggerStale: false, willTriggerSilentReextract: true, tierChosen: 'tier2-silent-reextract' });
+      tier2AnalyzeInFlight.add(tabId);
+      analyzeTab(tabId, 'content_updated').finally(() => {
+        tier2AnalyzeInFlight.delete(tabId);
+      });
       return;
     }
 
     // Tier 3: > 30 s — genuine content change well after the last analysis.
     // Show the stale banner so the user can decide whether to refresh.
+    console.log('[Background-Debug] Content change received', { tabId, sinceLastExtract: age, willTriggerStale: true, willTriggerSilentReextract: false, tierChosen: 'tier3-stale-banner' });
     chrome.runtime.sendMessage({
       type: 'PAGE_STALE', tabId, url: msg.url
     }).catch(() => {});

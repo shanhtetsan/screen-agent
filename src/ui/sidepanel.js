@@ -2,9 +2,19 @@
 // Primary (and only) UI surface. Handles per-tab state persistence and tab-switch awareness.
 // State is saved to chrome.storage.session after every analysis and Q&A turn.
 
-import { initEngine, generateOutline, answerQuestion, getEngineStatus, generateLinkPreview } from '../agent/llm.js';
+import { initEngine, generateOutline, answerQuestion, getEngineStatus, generateLinkPreview, routeUtterance } from '../agent/llm.js';
 import { speak, stop as ttsStop, pause as ttsPause, resume as ttsResume, isPaused, isSpeaking, loadPrefs, setRate, announce } from '../core/tts.js';
-import { init as asrInit, startListening, stopListening, isActive as asrIsActive } from '../core/asr.js';
+import { init as asrInit, startListening, stopListening, isActive as asrIsActive, requestMicPermission } from '../core/asr.js';
+
+const QUESTION_SHAPE = /^\s*(what|where|which|how|why|when|who|whose|is|are|was|were|do|does|did|can|could|should|would|will|may|might)\b/i;
+const INFORMATIONAL_PHRASES = ['tell me', 'let me know', 'any idea', 'do i need', 'is there', 'are there'];
+const DESTRUCTIVE_LABELS = ['cancel', 'close', 'delete', 'back', 'dismiss', 'discard', 'remove', 'sign out', 'log out', 'logout', 'sign-out'];
+
+function isQuestionShapedUtterance(utterance) {
+  if (QUESTION_SHAPE.test(utterance)) return true;
+  const lower = utterance.toLowerCase();
+  return INFORMATIONAL_PHRASES.some((phrase) => lower.includes(phrase));
+}
 
 // safeAnnounce: silenced when SR mode is active (_ttsEnabled = false).
 // Screen readers handle their own narration; our system announcements
@@ -280,37 +290,47 @@ function setupMicStep() {
   const retryBtn = $('setup-btn-mic-retry');
   const skipBtn  = $('setup-btn-mic-skip');
 
+  const isMac = navigator.platform.toUpperCase().includes('MAC');
+
   skipBtn.addEventListener('click', () => {
     chrome.storage.local.set({ micGranted: false });
     setupGoToStep(2);
   }, { once: true });
 
-  function requestMic() {
-    navigator.mediaDevices.getUserMedia({ audio: true })
-      .then(stream => {
-        stream.getTracks().forEach(t => t.stop());
-        chrome.storage.local.set({ micGranted: true });
-        statusEl.textContent = 'Microphone access granted.';
-        setupSpeak('Microphone access granted. Moving on.');
-        setTimeout(() => setupGoToStep(2), 1800);
-      })
-      .catch((err) => {
-        chrome.storage.local.set({ micGranted: false });
-        let msg = 'Microphone access denied.';
-        if (err.name === 'NotAllowedError') {
-          msg += ' If you already clicked Allow, check Windows Settings → Privacy & Security → Microphone and make sure Chrome or Edge is toggled on. Then click Retry.';
-        }
-        statusEl.textContent = msg;
-        setupSpeak('Microphone access was denied. Press Retry microphone to try again, or Continue without microphone to skip.');
-        retryBtn.hidden = false;
-        setTimeout(() => retryBtn.focus(), 50);
-        retryBtn.addEventListener('click', () => {
-          retryBtn.hidden = true;
-          statusEl.textContent = '';
-          requestMic();
-        }, { once: true });
-      });
+  async function requestMic() {
+    const { granted, error } = await requestMicPermission();
+
+    if (granted) {
+      chrome.storage.local.set({ micGranted: true });
+      statusEl.textContent = 'Microphone access granted.';
+      setupSpeak('Microphone access granted. Moving on.');
+      setTimeout(() => setupGoToStep(2), 1800);
+      return;
+    }
+
+    chrome.storage.local.set({ micGranted: false });
+
+    let msg = 'Microphone access denied.';
+    if (error === 'NotAllowedError') {
+      if (isMac) {
+        msg += ' On macOS go to System Settings → Privacy & Security → Microphone and make sure Chrome is toggled on. Then click Retry.';
+      } else {
+        msg += ' On Windows go to Settings → Privacy & Security → Microphone and make sure Chrome or Edge is toggled on. Then click Retry.';
+      }
+      msg += ' You may also need to allow microphone at chrome://settings/content/microphone';
+    }
+
+    statusEl.textContent = msg;
+    setupSpeak('Microphone access was denied. Press Retry microphone to try again, or Continue without microphone to skip.');
+    retryBtn.hidden = false;
+    setTimeout(() => retryBtn.focus(), 50);
+    retryBtn.addEventListener('click', () => {
+      retryBtn.hidden = true;
+      statusEl.textContent = '';
+      requestMic();
+    }, { once: true });
   }
+
   requestMic();
 }
 
@@ -550,6 +570,7 @@ async function checkMicAvailability() {
   // Always register the message listener (needed whether in setup or normal mode)
   chrome.runtime.onMessage.addListener((msg) => {
     if (msg.type === 'PAGE_UPDATED' && msg.pageData) {
+      console.log('[Stale-Debug] PAGE_UPDATED received', { reason: msg.reason, fromCache: msg.fromCache, url: msg.pageData?.url });
       clearAnalysisTimeout();
       handlePageUpdated(msg.pageData, {
         fromCache: !!msg.fromCache,
@@ -564,15 +585,13 @@ async function checkMicAvailability() {
     }
 
     if (msg.type === 'PAGE_STALE') {
-      if (_ttsEnabled === false) {
-        // SR mode is on — skip the banner announcement entirely
-        // just show it visually, don't announce via live region
-        return;
-      }
+      console.log('[Stale-Debug] PAGE_STALE received from background', { reason: msg.reason, hasPageData: !!pageData });
       if (pageData) {
         showStaleBanner(() => {
           requestCurrentPageAnalysis({ silent: true });
         });
+        // SR mode: keep the visual stale banner but avoid speech.
+        if (_ttsEnabled === false) return;
       }
       return;
     }
@@ -633,6 +652,9 @@ if (msg.type === 'TAB_SWITCHED') {
       restoreChatHistory(saved.chatHistory);
       renderNavPanel(true);
       if (_ttsEnabled && !_answerRecentlySpoken) speak('Welcome back. This page was analyzed earlier. Your previous conversation is here.');
+      // Always sync once from the live tab so manual interactions made while the
+      // panel was closed don't leave us showing stale session snapshots.
+      requestCurrentPageAnalysis({ silent: true, shouldSpeak: false });
     } else {
       chatHistory = [];
       _lastGistLine = '';
@@ -935,6 +957,7 @@ function setupChatPanel() {
 }
 
 async function sendQuestion() {
+  console.log('[Router] sendQuestion called');
   const question = chatInput.value.trim();
   if (!question) return;
 
@@ -953,9 +976,87 @@ async function sendQuestion() {
     appendMsg('user', question);
   }
 
+
+  // Route utterance through LLM first
+const primary = (pageData.interactiveElements || [])
+.filter(e => e.tier === 'primary')
+.map(e => ({id: e.id, label: e.text, role: e.role}));
+
+console.log('[Router] sending elements:' , primary.map(e => e.label));
+
+const routed = await routeUtterance(question, primary, chatHistory);
+
+console.log('[Router] result:', routed);
+
+const questionShaped = isQuestionShapedUtterance(question);
+if (questionShaped) {
+  console.log('[Safety] Question-shape detected, forcing answer path:', question);
+}
+
+if (!questionShaped && routed.tool === 'activate_element'){
+  const element = (pageData.interactiveElements || []).find(e => e.id === routed.args.id);
+  if(element){
+    if (!activateElementViaContent(element.id, element.text, 'tool_calling', question)) {
+      // destructive-label gate blocked activation; fall through to answerQuestion
+    } else {
+    appendMsg('assistant', `Activated “${element.text}”.`);
+    if(_ttsEnabled) speak (`Activating ${element.text}`);
+    else announceToSR(`Activating ${element.text}`);
+    chatHistory.push({role : 'user', content: question});
+    chatHistory.push({role: 'assistant', content: `Activated "${element.text}".`});
+    saveTabState(currentTabId, {
+      url: pageData?.url,
+      pageData,
+      chatHistory,
+      outlineLines: _lastOutlineLines,
+      gistLine: _lastGistLine,
+    });
+    return;
+    }
+  }
+  // id hallucinated = fall thru to keyword dispatch
+}
+
+
+  // describe_page → falls through to answerQuestion below
+
+  if (routed.tool === 'describe_page') {
+    const query = routed.args?.query || question;
+    const typing = appendTyping();
+    chatHistory.push({ role: 'user', content: query });
+    safeAnnounce('Answering your question.', 'polite');
+    try {
+      const { answer, sourceText, sourceXPath } = await answerQuestion(query, pageData, chatHistory);
+      typing.remove();
+      appendMsg('assistant', answer, sourceText, sourceXPath);
+      chatHistory.push({ role: 'assistant', content: answer, sourceText, sourceXPath });
+      if (chatHistory.length >= 20) chatHistory = chatHistory.slice(-20);
+      if (_ttsEnabled) {
+        _answerRecentlySpoken = true;
+        speak(answer, { interrupt: true });
+        setTimeout(() => { _answerRecentlySpoken = false; }, 8000);
+      } else {
+        _answerRecentlySpoken = true;
+        announceToSR(answer);
+        setTimeout(() => { _answerRecentlySpoken = false; }, 8000);
+      }
+      saveTabState(currentTabId, { url: pageData?.url, pageData, chatHistory, outlineLines: _lastOutlineLines, gistLine: _lastGistLine });
+    } catch (err) {
+      typing.remove();
+      appendMsg('assistant', 'Sorry, something went wrong answering that question.');
+      safeAnnounce('Could not find an answer on this page.', 'assertive');
+    }
+    return;
+  }
+
+
+  // fallback → falls through to the keyword regex below
+
+
+
   // Navigation intent detection — jump directly without calling the LLM
   const NAV_PATTERNS = /^(go to|navigate to|take me to|jump to|find|open|show me)\s+(.+)/i;
-  const navMatch = question.match(NAV_PATTERNS);
+  const navMatch = !questionShaped ? question.match(NAV_PATTERNS) : null;
 
   if (navMatch) {
     const target = navMatch[2].toLowerCase().trim();
@@ -977,11 +1078,14 @@ async function sendQuestion() {
       el.text.toLowerCase().includes(target)
     );
     if (element) {
-      chrome.runtime.sendMessage({ target: 'content', type: 'ACTIVATE_ELEMENT', id: element.id, text: element.text });
+      if (!activateElementViaContent(element.id, element.text, 'nav_pattern', question)) {
+        // destructive-label gate blocked activation; fall through to answerQuestion
+      } else {
       appendMsg('assistant', `Opening "${element.text}"`);
       if (_ttsEnabled) speak(`Opening ${element.text}`);
       else announceToSR(`Opening ${element.text}`);
       return;
+      }
     }
 
     // Search content links
@@ -1148,7 +1252,7 @@ function renderNavPanel(silent = false) {
       chip.setAttribute('aria-label', `Key action: ${link.text}`);
       chip.addEventListener('click', () => {
         if (link.id) {
-          chrome.runtime.sendMessage({ target: 'content', type: 'ACTIVATE_ELEMENT', id: link.id, text: link.text });
+          activateElementViaContent(link.id, link.text, 'page_map_key_action');
           if (_ttsEnabled) speak('Opening ' + link.text);
           return;
         }
@@ -1228,11 +1332,13 @@ function renderNavPanel(silent = false) {
     function makeNavChip(item) {
       const btn = document.createElement('button');
       btn.className = 'nav-chip text-xs px-3 py-1.5 rounded-full border border-[#333333] text-slate-300 bg-[#2a2a2a] hover:bg-violet-600 hover:text-white hover:border-violet-600 transition-colors cursor-pointer';
-      btn.textContent = item.text.length > 50 ? item.text.slice(0, 50) + '\u2026' : item.text;
-      btn.title = item.text;
-      btn.setAttribute('aria-label', item.text);
+      const showParenState = item.state && !item.themeSuppressStateBadge;
+      const label = showParenState ? `${item.text} (${item.state})` : item.text;
+      btn.textContent = label.length > 50 ? label.slice(0, 50) + '\u2026' : label;
+      btn.title = label;
+      btn.setAttribute('aria-label', label);
       btn.addEventListener('click', () => {
-        chrome.runtime.sendMessage({ target: 'content', type: 'ACTIVATE_ELEMENT', id: item.id, text: item.text });
+        activateElementViaContent(item.id, item.text, 'page_map_interactive');
         safeAnnounce(`Opening ${item.text}`);
       });
       return btn;
@@ -1366,6 +1472,84 @@ function renderNavPanel(silent = false) {
 }
 
 // ── Shared helpers ────────────────────────────────────────────────────────────
+
+/** Brief delay before reading ARIA pressed/checked — many sites flip state on the next frame. */
+const ACTIVATION_TOGGLE_PATCH_DELAY_MS = 450;
+
+/** In-page clicks should not rerun full extraction; only merge toggle state into the tapped item. */
+function patchActivatedElementToggleState(id, text) {
+  chrome.runtime.sendMessage(
+    { target: 'content', type: 'QUERY_TOGGLE_STATE', id, text },
+    (resp) => {
+      if (chrome.runtime.lastError || !resp?.ok) return;
+      if (!pageData?.interactiveElements) return;
+      const idx = pageData.interactiveElements.findIndex(e => e.id === id);
+      if (idx === -1) return;
+      const next = resp.state ?? null;
+      const prev = pageData.interactiveElements[idx].state ?? null;
+      if (prev === next) return;
+      pageData.interactiveElements[idx] = { ...pageData.interactiveElements[idx], state: next };
+      renderNavPanel(true);
+      saveTabState(currentTabId, {
+        url: pageData?.url,
+        pageData,
+        chatHistory,
+        outlineLines: _lastOutlineLines,
+        gistLine: _lastGistLine,
+      });
+    }
+  );
+}
+
+function labelHasDestructiveWord(label) {
+  const text = (label || '').toLowerCase();
+  const tokens = text.split(/[\s\-_/.,()!?]+/).filter(Boolean);
+  for (const d of DESTRUCTIVE_LABELS) {
+    if (d.includes(' ')) {
+      if (text.includes(d)) return d;
+    } else {
+      if (tokens.includes(d)) return d;
+    }
+  }
+  return null;
+}
+
+function utteranceNamesWord(utterance, word) {
+  const text = (utterance || '').toLowerCase();
+  if (word.includes(' ')) return text.includes(word);
+  const tokens = text.split(/[\s\-_/.,()!?]+/).filter(Boolean);
+  return tokens.includes(word);
+}
+
+/**
+ * Side panel DevTools console: shows what we asked the tab to activate.
+ * The actual click runs in content.js — open DevTools on the **web page tab** for `[Screen Agent] ...` logs there too.
+ */
+function activateElementViaContent(id, text, reason = 'ui', utterance = null) {
+  if (utterance != null && !reason.startsWith('page_map_')) {
+    const matched = labelHasDestructiveWord(text);
+    if (matched && !utteranceNamesWord(utterance, matched)) {
+      console.log('[Safety] Blocked destructive activation:', { label: text, utterance, matched, reason });
+      return false;
+    }
+  }
+
+  console.log('[Screen Agent] ACTIVATE_ELEMENT request', { reason, id, label: text ?? '' });
+  chrome.runtime.sendMessage(
+    { target: 'content', type: 'ACTIVATE_ELEMENT', id, text },
+    (resp) => {
+      if (chrome.runtime.lastError) {
+        console.warn('[Screen Agent] ACTIVATE_ELEMENT relay error:', chrome.runtime.lastError.message);
+        return;
+      }
+      console.log('[Screen Agent] ACTIVATE_ELEMENT result', resp);
+      if (resp?.success && resp.method === 'click') {
+        setTimeout(() => patchActivatedElementToggleState(id, text), ACTIVATION_TOGGLE_PATCH_DELAY_MS);
+      }
+    }
+  );
+  return true;
+}
 
 async function extractFromPage() {
   return new Promise((resolve) => {
@@ -1571,12 +1755,11 @@ function clearAnalysisTimeout() {
 
 function getPageSignature(data) {
   if (!data?.url) return null;
-  const headingSig = (data.headings || []).slice(0, 3).map(h => h.text).join('|');
-  const actionSig = (data.keyActionLinks || []).slice(0, 3).map(a => a.text).join('|');
-  // Include mainContentLinks count so the signature changes when async components
-  // (e.g. d2l-my-courses) finish rendering their course cards after initial extraction.
+  const headingSig = (data.headings || []).slice(0, 5).map(h => h.text).join('|');
+  const actionSig = (data.keyActionLinks || []).slice(0, 5).map(a => a.text).join('|');
   const linkCount = (data.mainContentLinks || data.links || []).length;
-  return `${data.url}::${headingSig}::${actionSig}::${linkCount}`;
+  const linkBucket = Math.floor(linkCount / 5);
+  return `${data.url}::${headingSig}::${actionSig}::${linkBucket}`;
 }
 
 function setAnalysisMessage(text) {
@@ -1588,7 +1771,18 @@ async function handlePageUpdated(nextPageData, { fromCache = false, shouldSpeak 
   if (!nextPageData) return;
 
   const signature = getPageSignature(nextPageData);
-  if (signature && signature === _lastRenderedSignature) return;
+  console.log('[Stale-Debug] handlePageUpdated', {
+    url: nextPageData?.url,
+    forceReplace,
+    fromCache,
+    prevSignature: _lastRenderedSignature,
+    newSignature: signature,
+    signaturesMatch: signature === _lastRenderedSignature,
+    willEarlyReturn: (!forceReplace && signature && signature === _lastRenderedSignature),
+  });
+  // Duplicate PAGE_UPDATED with an unchanged signature should still apply when callers
+  // force a refresh (e.g. Tier-2 re-analysis after content_updated, post-activation snapshot).
+  if (!forceReplace && signature && signature === _lastRenderedSignature) return;
 
   if (forceReplace || !pageData || fromCache || pageData.url !== nextPageData.url) {
     clearOutline();
@@ -1600,6 +1794,18 @@ async function handlePageUpdated(nextPageData, { fromCache = false, shouldSpeak 
     return;
   }
 
+  console.log('[Stale-Debug] Banner WILL show. Diff:', {
+    prevUrl: pageData?.url,
+    newUrl: nextPageData?.url,
+    prevHeadings: (pageData?.headings || []).slice(0, 3).map(h => h.text),
+    newHeadings: (nextPageData?.headings || []).slice(0, 3).map(h => h.text),
+    prevKeyActions: (pageData?.keyActionLinks || []).slice(0, 3).map(a => a.text),
+    newKeyActions: (nextPageData?.keyActionLinks || []).slice(0, 3).map(a => a.text),
+    prevLinkCount: (pageData?.mainContentLinks || pageData?.links || []).length,
+    newLinkCount: (nextPageData?.mainContentLinks || nextPageData?.links || []).length,
+    prevPrimaryIE: (pageData?.interactiveElements || []).filter(e => e.tier === 'primary').slice(0, 12).map(e => `${e.text}:${e.state || ''}`),
+    newPrimaryIE: (nextPageData?.interactiveElements || []).filter(e => e.tier === 'primary').slice(0, 12).map(e => `${e.text}:${e.state || ''}`),
+  });
   _pendingPageData = nextPageData;
   showStaleBanner(() => {
     pageData = _pendingPageData;
@@ -1612,7 +1818,7 @@ async function handlePageUpdated(nextPageData, { fromCache = false, shouldSpeak 
   });
 }
 
-function requestCurrentPageAnalysis({ silent = false } = {}) {
+function requestCurrentPageAnalysis({ silent = false, shouldSpeak = true } = {}) {
   clearAnalysisTimeout();
   if (!silent) setAnalysisMessage('Analyzing the current page…');
 
@@ -1620,7 +1826,7 @@ function requestCurrentPageAnalysis({ silent = false } = {}) {
     _analysisTimeout = null;
     const extracted = await extractFromPage();
     if (extracted) {
-      handlePageUpdated(extracted, { shouldSpeak: true, forceReplace: true });
+      handlePageUpdated(extracted, { shouldSpeak, forceReplace: true });
       return;
     }
     setAnalysisMessage('Could not read this page. Try refreshing and reopening the panel.');
@@ -1633,7 +1839,7 @@ function requestCurrentPageAnalysis({ silent = false } = {}) {
       const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
       if (!activeTab || resp.pageData.url !== activeTab.url) return;
       clearAnalysisTimeout();
-      await handlePageUpdated(resp.pageData, { fromCache: !!resp.fromCache, shouldSpeak: true, forceReplace: true });
+      await handlePageUpdated(resp.pageData, { fromCache: !!resp.fromCache, shouldSpeak, forceReplace: true });
     } else if (resp?.ok === false) {
       clearAnalysisTimeout();
       setAnalysisMessage('Could not read this page. Try refreshing and reopening the panel.');

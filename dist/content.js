@@ -21,6 +21,96 @@
 		function normalizeText(text) {
 			return String(text || "").replace(/\s+/g, " ").replace(/\u00a0/g, " ").trim();
 		}
+		/** Mirrors interactive extraction logic — used for post-click cheap state patch (no full re-extract). */
+		function readToggleState(el) {
+			if (!el || el.nodeType !== Node.ELEMENT_NODE) return null;
+			const pressed = (el.getAttribute("aria-pressed") || "").toLowerCase();
+			if (pressed === "true") return "on";
+			if (pressed === "false") return "off";
+			const checked = (el.getAttribute("aria-checked") || "").toLowerCase();
+			if (checked === "true") return "checked";
+			if (checked === "false") return "unchecked";
+			if (el.tagName.toLowerCase() === "input" && el.type === "checkbox") return el.checked ? "checked" : "unchecked";
+			return null;
+		}
+		/**
+		* Best-effort “which color theme is rendered right now?” from attributes/class on
+		* nearest layout roots. SPAs vary a lot — we keep this conservative so we rarely guess wrong.
+		*/
+		function inferSurfaceColorSchemeNear(originEl) {
+			const touched = [];
+			let n = originEl;
+			for (let depth = 0; depth < 14 && n; depth++) {
+				touched.push(n);
+				const rn = n.getRootNode?.();
+				if (rn instanceof ShadowRoot && rn.host) n = rn.host;
+				else n = n.parentElement;
+			}
+			for (const anchor of [
+				document.documentElement,
+				document.body,
+				document.querySelector("[data-theme]"),
+				document.getElementById("root")
+			]) if (anchor) touched.push(anchor);
+			const readScheme = (node) => {
+				if (!(node instanceof Element)) return null;
+				const dt = (node.getAttribute("data-theme") || node.getAttribute("data-bs-theme") || "").toLowerCase();
+				if (dt === "dark" || dt === "dim" || dt === "night") return "dark";
+				if (dt === "light" || dt === "day") return "light";
+				const cm = (node.getAttribute("data-color-mode") || "").toLowerCase();
+				if (cm === "dark" || cm === "night") return "dark";
+				if (cm === "light" || cm === "day") return "light";
+				const cls = (node.className || "").toString().toLowerCase();
+				if (/\btheme-dark\b|\bdark-theme\b|\bvp-dark\b|\bscheme-dark\b/.test(cls)) return "dark";
+				if (/\btheme-light\b|\blight-theme\b|\bvp-light\b|\bscheme-light\b/.test(cls)) return "light";
+				if (node.classList.contains("dark")) return "dark";
+				return null;
+			};
+			for (const node of touched) {
+				const s = readScheme(node);
+				if (s) return s;
+			}
+			try {
+				const v = (localStorage.getItem("theme") || localStorage.getItem("color-theme") || localStorage.getItem("vitepress-theme-appearance") || "").toLowerCase();
+				if ([
+					"dark",
+					"dim",
+					"night"
+				].includes(v)) return "dark";
+				if (["light", "day"].includes(v)) return "light";
+			} catch (_) {}
+			return null;
+		}
+		/**
+		* Many sites expose a static “switch to light mode” name on the lone theme control even while
+		* the page already renders light — users read that as “I am in dark” and hunt for dark mode.
+		* When attributes say we are already light/dark but the verb names the opposite, flip wording.
+		* Also hides raw aria-checked blobs like “(unchecked)” on theme knobs where they mislead.
+		*/
+		function reconcileThemeInteractiveDisplay(accessibleText, el) {
+			const raw = normalizeText(accessibleText || "");
+			if (!raw || !(el instanceof Element)) return {
+				text: raw,
+				themeSuppressStateBadge: false
+			};
+			const scheme = inferSurfaceColorSchemeNear(el);
+			let text = raw;
+			let themeSuppressStateBadge = false;
+			if (scheme === "light" && /\bswitch\s+to\s+light\s+mode\b/i.test(raw)) {
+				text = raw.replace(/\bswitch\s+to\s+light\s+mode\b/i, "Switch to dark mode");
+				themeSuppressStateBadge = true;
+			} else if (scheme === "dark" && /\bswitch\s+to\s+dark\s+mode\b/i.test(raw)) {
+				text = raw.replace(/\bswitch\s+to\s+dark\s+mode\b/i, "Switch to light mode");
+				themeSuppressStateBadge = true;
+			}
+			const role = (el.getAttribute("role") || "").toLowerCase();
+			const tag = el.tagName.toLowerCase();
+			if ((/\b(light\s+mode|dark\s+mode|color\s+scheme|appearance|theme toggle)\b/i.test(text) || /^(dark|light)\s*$/i.test(text.trim())) && (role === "switch" || role === "checkbox" || tag === "button" || tag === "a")) themeSuppressStateBadge = true;
+			return {
+				text,
+				themeSuppressStateBadge
+			};
+		}
 		function getSiteProfile() {
 			const host = location.hostname.toLowerCase();
 			const path = location.pathname.toLowerCase();
@@ -370,8 +460,9 @@
 					else if (el.tabIndex >= 0 && (el.closest("nav, [role=\"navigation\"], aside, [class*=\"sidebar\" i], [class*=\"menu\" i], [class*=\"nav\" i]") || el.getAttribute("aria-current") === "page" || el.getAttribute("aria-selected") === "true")) isInteractive = true;
 					else if (el.getAttribute("to") || el.getAttribute("routerlink") || el.getAttribute("data-route")) isInteractive = true;
 					if (!isInteractive) continue;
-					const text = getAccessibleName(el);
-					if (!text || shouldSkipInteractiveText(text)) continue;
+					const rawAccessible = getAccessibleName(el);
+					if (!rawAccessible || shouldSkipInteractiveText(rawAccessible)) continue;
+					const { text, themeSuppressStateBadge } = reconcileThemeInteractiveDisplay(rawAccessible, el);
 					if (!insideDropdown && !isVisible(el)) continue;
 					if (!insideDropdown && isDropdownTrigger(el)) {
 						visited.add(el);
@@ -420,6 +511,8 @@
 					const item = {
 						id,
 						text,
+						state: readToggleState(el),
+						themeSuppressStateBadge,
 						href: el.href || el.getAttribute("href") || "",
 						role: role || inferRoleFromTag(el),
 						tag,
@@ -449,17 +542,21 @@
 					const crole = child.getAttribute("role") || "";
 					if (!MENU_ITEM_TAGS.has(ctag) && crole !== "menuitem") continue;
 					if (child.dataset.screenAgentId) continue;
-					const text = getAccessibleName(child);
-					if (!text || shouldSkipInteractiveText(text)) continue;
-					if (/^Return to previous menu/i.test(text)) continue;
-					if (/^Return to /i.test(text)) continue;
-					if (/^Back to /i.test(text)) continue;
+					const rawMenu = getAccessibleName(child);
+					if (!rawMenu || shouldSkipInteractiveText(rawMenu)) continue;
+					const { text, themeSuppressStateBadge } = reconcileThemeInteractiveDisplay(rawMenu, child);
+					if (/^Return to previous menu/i.test(rawMenu)) continue;
+					if (/^Return to /i.test(rawMenu)) continue;
+					if (/^Back to /i.test(rawMenu)) continue;
 					const id = "sa-" + crypto.randomUUID();
 					child.dataset.screenAgentId = id;
 					const tier = getTier(child, text, "navigation", document.title);
+					const state = readToggleState(child);
 					menuItems.push({
 						id,
 						text,
+						state,
+						themeSuppressStateBadge,
 						href: child.href || child.getAttribute("href") || "",
 						role: crole || ctag,
 						tag: ctag,
@@ -998,6 +1095,25 @@
 			}
 			return "/" + parts.join("/");
 		}
+		function resolveActivationTarget(msg) {
+			let el = document.querySelector(`[data-screen-agent-id="${msg.id}"]`);
+			if (!el) {
+				for (const node of walkAll(document.body)) if (node.dataset?.screenAgentId === msg.id) {
+					el = node;
+					break;
+				}
+			}
+			if (!el && msg.text) for (const candidate of walkAll(document.body)) {
+				const tag = candidate.tagName?.toLowerCase();
+				const role = (candidate.getAttribute?.("role") || "").toLowerCase();
+				if (!(tag === "a" || tag === "button" || role === "link" || role === "button" || role === "menuitem" || role === "tab")) continue;
+				if ((candidate.getAttribute("aria-label") || candidate.getAttribute("text") || candidate.innerText || "").trim() === msg.text) {
+					el = candidate;
+					break;
+				}
+			}
+			return el || null;
+		}
 		if (canUseRuntime()) chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
 			if (msg.type === "EXTRACT_PAGE") sendResponse({
 				ok: true,
@@ -1005,20 +1121,7 @@
 			});
 			else if (msg.type === "SCROLL_TO_XPATH") sendResponse({ ok: scrollToXPath(msg.xpath) });
 			else if (msg.type === "ACTIVATE_ELEMENT") {
-				function findInShadowDOM(id) {
-					for (const el of walkAll(document.body)) if (el.dataset?.screenAgentId === id) return el;
-					return null;
-				}
-				let el = document.querySelector(`[data-screen-agent-id="${msg.id}"]`) || findInShadowDOM(msg.id);
-				if (!el && msg.text) for (const candidate of walkAll(document.body)) {
-					const tag = candidate.tagName?.toLowerCase();
-					const role = (candidate.getAttribute?.("role") || "").toLowerCase();
-					if (!(tag === "a" || tag === "button" || role === "link" || role === "button" || role === "menuitem" || role === "tab")) continue;
-					if ((candidate.getAttribute("aria-label") || candidate.getAttribute("text") || candidate.innerText || "").trim() === msg.text) {
-						el = candidate;
-						break;
-					}
-				}
+				const el = resolveActivationTarget(msg);
 				if (!el) {
 					sendResponse({
 						success: false,
@@ -1026,6 +1129,13 @@
 					});
 					return true;
 				}
+				const logLabel = msg.text || el.getAttribute?.("aria-label") || normalizeText(el.innerText || "").slice(0, 120);
+				console.log("[Screen Agent] ACTIVATE_ELEMENT: about to activate", {
+					screenAgentId: msg.id,
+					tag: el.tagName,
+					role: el.getAttribute?.("role"),
+					label: logLabel || "(no label)"
+				});
 				const href = el.href || el.getAttribute("href");
 				if (href && !href.startsWith("#") && !href.startsWith("javascript:") && !href.startsWith("data:")) try {
 					const url = new URL(href, window.location.href).href;
@@ -1048,6 +1158,17 @@
 					method: "click"
 				});
 				return true;
+			} else if (msg.type === "QUERY_TOGGLE_STATE") {
+				const el = resolveActivationTarget(msg);
+				if (!el) sendResponse({
+					ok: false,
+					reason: "not_found"
+				});
+				else sendResponse({
+					ok: true,
+					state: readToggleState(el)
+				});
+				return true;
 			} else if (msg.type === "WRITE_LIVE_REGION") {
 				const region = document.getElementById("screen-agent-live");
 				if (region) {
@@ -1067,54 +1188,99 @@
 		let _lastMutationNotify = 0;
 		const MUTATION_DEBOUNCE_MS = 1500;
 		const MUTATION_MIN_INTERVAL_MS = 5e3;
+		function notifyContentMutatedDebounced() {
+			clearTimeout(_mutationDebounce);
+			_mutationDebounce = setTimeout(() => {
+				const now = Date.now();
+				if (now - _lastMutationNotify < MUTATION_MIN_INTERVAL_MS) {
+					console.log("[Mutation-Debug] Mutation ignored", { reason: "throttled" });
+					return;
+				}
+				_lastMutationNotify = now;
+				console.log("[Mutation-Debug] Notifying background of content change");
+				safeRuntimeSendMessage({
+					type: "CONTENT_MUTATED",
+					url: window.location.href
+				});
+			}, MUTATION_DEBOUNCE_MS);
+		}
 		function setupMutationObserver() {
 			const target = document.body;
-			if (!target) return;
+			if (!target) {
+				console.log("[Mutation-Debug] Mutation ignored", { reason: "no-body" });
+				return;
+			}
 			const observedRoots = /* @__PURE__ */ new WeakSet();
+			const subtreeOpts = {
+				childList: true,
+				subtree: true
+			};
 			const observer = new MutationObserver((mutations) => {
+				console.log("[Mutation-Debug] Mutation batch received", {
+					count: mutations.length,
+					types: [...new Set(mutations.map((m) => m.type))],
+					attributeNames: [...new Set(mutations.filter((m) => m.type === "attributes").map((m) => m.attributeName))],
+					addedNodeCount: mutations.reduce((n, m) => n + (m.addedNodes?.length || 0), 0),
+					removedNodeCount: mutations.reduce((n, m) => n + (m.removedNodes?.length || 0), 0),
+					sampleTargets: mutations.slice(0, 3).map((m) => ({
+						type: m.type,
+						tag: m.target?.tagName,
+						id: m.target?.id,
+						cls: typeof m.target?.className === "string" ? m.target.className.slice(0, 60) : ""
+					}))
+				});
 				for (const m of mutations) for (const n of m.addedNodes) {
 					if (n.nodeType !== Node.ELEMENT_NODE) continue;
 					if (n.shadowRoot && !observedRoots.has(n.shadowRoot)) {
-						observer.observe(n.shadowRoot, {
-							childList: true,
-							subtree: true
-						});
+						observer.observe(n.shadowRoot, subtreeOpts);
 						observedRoots.add(n.shadowRoot);
 					}
 					if (n.querySelectorAll) {
 						for (const host of n.querySelectorAll("*")) if (host.shadowRoot && !observedRoots.has(host.shadowRoot)) {
-							observer.observe(host.shadowRoot, {
-								childList: true,
-								subtree: true
-							});
+							observer.observe(host.shadowRoot, subtreeOpts);
 							observedRoots.add(host.shadowRoot);
 						}
 					}
 				}
-				if (!mutations.some((m) => m.type === "childList" && (Array.from(m.addedNodes).some((n) => n.nodeType === 1) || Array.from(m.removedNodes).some((n) => n.nodeType === 1)))) return;
-				clearTimeout(_mutationDebounce);
-				_mutationDebounce = setTimeout(() => {
-					const now = Date.now();
-					if (now - _lastMutationNotify < MUTATION_MIN_INTERVAL_MS) return;
-					_lastMutationNotify = now;
-					safeRuntimeSendMessage({
-						type: "CONTENT_MUTATED",
-						url: window.location.href
-					});
-				}, MUTATION_DEBOUNCE_MS);
+				if (!mutations.some((m) => m.type === "childList" && (Array.from(m.addedNodes).some((n) => n.nodeType === 1) || Array.from(m.removedNodes).some((n) => n.nodeType === 1)))) {
+					console.log("[Mutation-Debug] Mutation ignored", { reason: "non-structure" });
+					return;
+				}
+				notifyContentMutatedDebounced();
 			});
-			observer.observe(target, {
-				childList: true,
-				subtree: true
-			});
+			observer.observe(target, subtreeOpts);
 			observedRoots.add(target);
 			for (const el of document.querySelectorAll("*")) if (el.shadowRoot && !observedRoots.has(el.shadowRoot)) {
-				observer.observe(el.shadowRoot, {
-					childList: true,
-					subtree: true
-				});
+				observer.observe(el.shadowRoot, subtreeOpts);
 				observedRoots.add(el.shadowRoot);
 			}
+			const themeAttrOpts = {
+				attributes: true,
+				attributeFilter: [
+					"class",
+					"data-theme",
+					"data-color-mode",
+					"data-mode"
+				]
+			};
+			const themeObserver = new MutationObserver((mutations) => {
+				console.log("[Mutation-Debug] Mutation batch received", {
+					count: mutations.length,
+					types: [...new Set(mutations.map((m) => m.type))],
+					attributeNames: [...new Set(mutations.filter((m) => m.type === "attributes").map((m) => m.attributeName))],
+					addedNodeCount: mutations.reduce((n, m) => n + (m.addedNodes?.length || 0), 0),
+					removedNodeCount: mutations.reduce((n, m) => n + (m.removedNodes?.length || 0), 0),
+					sampleTargets: mutations.slice(0, 3).map((m) => ({
+						type: m.type,
+						tag: m.target?.tagName,
+						id: m.target?.id,
+						cls: typeof m.target?.className === "string" ? m.target.className.slice(0, 60) : ""
+					}))
+				});
+				notifyContentMutatedDebounced();
+			});
+			themeObserver.observe(document.documentElement, themeAttrOpts);
+			themeObserver.observe(target, themeAttrOpts);
 		}
 		setupMutationObserver();
 		function injectLiveRegion() {

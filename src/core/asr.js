@@ -12,18 +12,18 @@ export function init(onResult, onEnd) {
   _onEnd = onEnd;
 }
 
+export async function requestMicPermission() {
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    stream.getTracks().forEach(t => t.stop());
+    return { granted: true };
+  } catch (err) {
+    return { granted: false, error: err.name };
+  }
+}
+
 export async function startListening() {
   if (_active) return;
-
-
-  // Explicitly request mic permission first 
-  try{
-    const stream = await navigator.mediaDevices.getUserMedia({audio: true});
-    stream.getTracks().forEach(t => t.stop());
-  } catch (err) {
-    _onEnd && _onEnd(null, err.name || 'not-allowed');
-    return
-  }
 
   if (!('SpeechRecognition' in window || 'webkitSpeechRecognition' in window)) {
     _onEnd && _onEnd(null, 'Speech recognition not supported in this browser.');

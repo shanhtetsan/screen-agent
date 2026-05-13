@@ -4,6 +4,9 @@ chrome.action.onClicked.addListener((tab) => {
 });
 var extractionCache = /* @__PURE__ */ new Map();
 var analyzeDebounce = /* @__PURE__ */ new Map();
+var TIER2_REANALYZE_MIN_MS = 2e4;
+var lastTier2ContentAnalyzeOkAt = /* @__PURE__ */ new Map();
+var tier2AnalyzeInFlight = /* @__PURE__ */ new Set();
 function isExtractableUrl(url) {
 	return url && !url.startsWith("chrome://") && !url.startsWith("chrome-extension://") && !url.startsWith("about:") && !url.startsWith("edge://") && !url.startsWith("file://");
 }
@@ -12,7 +15,7 @@ function isExtractableUrl(url) {
 * Injects content script if needed, extracts with retry, broadcasts PAGE_UPDATED.
 * Replaces the old triggerExtraction so every code path is consistent.
 */
-async function analyzeTab(tabId, reason) {
+async function analyzeTab(tabId, reason, { forceFresh = false } = {}) {
 	try {
 		const tab = await chrome.tabs.get(tabId);
 		if (!isExtractableUrl(tab.url)) return {
@@ -36,13 +39,14 @@ async function analyzeTab(tabId, reason) {
 				wasAnalyzedBefore: true
 			};
 		}
-		if (cached?.url === tab.url && Date.now() - cached.timestamp < 3e3) {
+		if (!forceFresh && cached?.url === tab.url && Date.now() - cached.timestamp < 3e3) {
 			chrome.runtime.sendMessage({
 				type: "PAGE_UPDATED",
 				tabId,
 				pageData: cached.pageData,
 				fromCache: true
 			}).catch(() => {});
+			if (reason === "content_updated") lastTier2ContentAnalyzeOkAt.set(tabId, Date.now());
 			return {
 				pageData: cached.pageData,
 				fromCache: true,
@@ -77,17 +81,24 @@ async function analyzeTab(tabId, reason) {
 				tabId,
 				reason: "extraction_failed"
 			}).catch(() => {});
+			console.warn("[ScreenAgent] extraction failed after 3 attempts", {
+				tabId,
+				reason
+			});
 			return {
 				pageData: null,
 				fromCache: false,
 				wasAnalyzedBefore
 			};
 		}
+		const analyzedAt = Date.now();
 		extractionCache.set(tabId, {
 			url: tab.url,
 			pageData,
-			timestamp: Date.now()
+			timestamp: analyzedAt
 		});
+		if (reason === "content_updated") lastTier2ContentAnalyzeOkAt.set(tabId, analyzedAt);
+		else lastTier2ContentAnalyzeOkAt.delete(tabId);
 		chrome.runtime.sendMessage({
 			type: "PAGE_UPDATED",
 			tabId,
@@ -143,6 +154,8 @@ chrome.tabs.onRemoved.addListener((tabId) => {
 	extractionCache.delete(tabId);
 	analyzeDebounce.delete(tabId);
 	spaNavigating.delete(tabId);
+	lastTier2ContentAnalyzeOkAt.delete(tabId);
+	tier2AnalyzeInFlight.delete(tabId);
 });
 chrome.runtime.onInstalled.addListener(async (details) => {
 	if (details.reason === "install" || details.reason === "update") {
@@ -223,15 +236,61 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 	if (msg.type === "CONTENT_MUTATED" && sender.tab) {
 		const tabId = sender.tab.id;
 		const lastSpa = spaNavigating.get(tabId);
-		if (lastSpa && Date.now() - lastSpa < 5e3) return;
-		const cached = extractionCache.get(tabId);
-		const age = cached ? Date.now() - cached.timestamp : Infinity;
-		if (age < 2e3) return;
-		if (age < 3e4) {
-			extractionCache.delete(tabId);
-			analyzeTab(tabId, "content_updated");
+		if (lastSpa && Date.now() - lastSpa < 5e3) {
+			console.log("[Background-Debug] Content change received", {
+				tabId,
+				sinceLastExtract: ((c) => c ? Date.now() - c.timestamp : null)(extractionCache.get(tabId)),
+				willTriggerStale: false,
+				willTriggerSilentReextract: false,
+				tierChosen: "tier0-spa-suppressed"
+			});
 			return;
 		}
+		const cached = extractionCache.get(tabId);
+		const age = cached ? Date.now() - cached.timestamp : Infinity;
+		if (age < 2e3) {
+			console.log("[Background-Debug] Content change received", {
+				tabId,
+				sinceLastExtract: age,
+				willTriggerStale: false,
+				willTriggerSilentReextract: false,
+				tierChosen: "tier1-settling-suppressed"
+			});
+			return;
+		}
+		if (age < 3e4) {
+			const nowMs = Date.now();
+			const lastOk = lastTier2ContentAnalyzeOkAt.get(tabId);
+			if (tier2AnalyzeInFlight.has(tabId) || lastOk !== void 0 && nowMs - lastOk < TIER2_REANALYZE_MIN_MS) {
+				console.log("[Background-Debug] Content change received", {
+					tabId,
+					sinceLastExtract: age,
+					willTriggerStale: false,
+					willTriggerSilentReextract: false,
+					tierChosen: "tier2-rate-limited-suppressed"
+				});
+				return;
+			}
+			console.log("[Background-Debug] Content change received", {
+				tabId,
+				sinceLastExtract: age,
+				willTriggerStale: false,
+				willTriggerSilentReextract: true,
+				tierChosen: "tier2-silent-reextract"
+			});
+			tier2AnalyzeInFlight.add(tabId);
+			analyzeTab(tabId, "content_updated").finally(() => {
+				tier2AnalyzeInFlight.delete(tabId);
+			});
+			return;
+		}
+		console.log("[Background-Debug] Content change received", {
+			tabId,
+			sinceLastExtract: age,
+			willTriggerStale: true,
+			willTriggerSilentReextract: false,
+			tierChosen: "tier3-stale-banner"
+		});
 		chrome.runtime.sendMessage({
 			type: "PAGE_STALE",
 			tabId,
