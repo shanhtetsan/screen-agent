@@ -977,46 +977,93 @@ async function sendQuestion() {
   }
 
 
-  // Route utterance through LLM first
-const primary = (pageData.interactiveElements || [])
-.filter(e => e.tier === 'primary')
-.map(e => ({id: e.id, label: e.text, role: e.role}));
+  const primary = (pageData.interactiveElements || [])
+    .filter(e => e.tier === 'primary')
+    .map(e => ({ id: e.id, label: e.text, role: e.role }));
 
-console.log('[Router] sending elements:' , primary.map(e => e.label));
+  console.log('[Router] sending elements:', primary.map(e => e.label));
 
-const routed = await routeUtterance(question, primary, chatHistory);
-
-console.log('[Router] result:', routed);
-
-const questionShaped = isQuestionShapedUtterance(question);
-if (questionShaped) {
-  console.log('[Safety] Question-shape detected, forcing answer path:', question);
-}
-
-if (!questionShaped && routed.tool === 'activate_element'){
-  const element = (pageData.interactiveElements || []).find(e => e.id === routed.args.id);
-  if(element){
-    if (!activateElementViaContent(element.id, element.text, 'tool_calling', question)) {
-      // destructive-label gate blocked activation; fall through to answerQuestion
-    } else {
-    appendMsg('assistant', `Activated “${element.text}”.`);
-    if(_ttsEnabled) speak (`Activating ${element.text}`);
-    else announceToSR(`Activating ${element.text}`);
-    chatHistory.push({role : 'user', content: question});
-    chatHistory.push({role: 'assistant', content: `Activated "${element.text}".`});
-    saveTabState(currentTabId, {
-      url: pageData?.url,
-      pageData,
-      chatHistory,
-      outlineLines: _lastOutlineLines,
-      gistLine: _lastGistLine,
-    });
-    return;
-    }
+  const questionShaped = isQuestionShapedUtterance(question);
+  if (questionShaped) {
+    console.log('[Safety] Question-shape detected, forcing answer path:', question);
   }
-  // id hallucinated = fall thru to keyword dispatch
-}
 
+  // Navigation intent detection — jump directly before LLM router when not question-shaped
+  const NAV_PATTERNS = /^(go to|navigate to|take me to|jump to|find|open|show me)\s+(.+)/i;
+  const navMatch = !questionShaped ? question.match(NAV_PATTERNS) : null;
+
+  if (navMatch) {
+    const target = navMatch[2].toLowerCase().trim();
+
+    // Search headings first
+    const heading = (pageData.headings || []).find(h =>
+      h.text.toLowerCase().includes(target)
+    );
+    if (heading) {
+      jumpToXPath(heading.xpath);
+      appendMsg('assistant', `Jumping to "${heading.text}"`);
+      if (_ttsEnabled) speak(`Jumping to ${heading.text}`);
+      else announceToSR(`Jumping to ${heading.text}`);
+      return;
+    }
+
+    // Search interactive elements
+    const element = (pageData.interactiveElements || []).find(el =>
+      el.text.toLowerCase().includes(target)
+    );
+    if (element) {
+      if (!activateElementViaContent(element.id, element.text, 'nav_pattern', question)) {
+        // destructive-label gate blocked activation; fall through to answerQuestion
+      } else {
+        appendMsg('assistant', `Opening "${element.text}"`);
+        if (_ttsEnabled) speak(`Opening ${element.text}`);
+        else announceToSR(`Opening ${element.text}`);
+        return;
+      }
+    }
+
+    // Search content links
+    const link = (pageData.mainContentLinks || []).find(l =>
+      l.text.toLowerCase().includes(target)
+    );
+    if (link) {
+      jumpToXPath(link.xpath);
+      appendMsg('assistant', `Jumping to "${link.text}"`);
+      if (_ttsEnabled) speak(`Jumping to ${link.text}`);
+      else announceToSR(`Jumping to ${link.text}`);
+      return;
+    }
+
+    // Nothing found — fall through to LLM
+  }
+
+  const routed = await routeUtterance(question, primary, chatHistory);
+
+  console.log('[Router] result:', routed);
+
+  if (!questionShaped && routed.tool === 'activate_element') {
+    const element = (pageData.interactiveElements || []).find(e => e.id === routed.args.id);
+    if (element) {
+      if (!activateElementViaContent(element.id, element.text, 'tool_calling', question)) {
+        // destructive-label gate blocked activation; fall through to answerQuestion
+      } else {
+        appendMsg('assistant', `Activated “${element.text}”.`);
+        if (_ttsEnabled) speak(`Activating ${element.text}`);
+        else announceToSR(`Activating ${element.text}`);
+        chatHistory.push({ role: 'user', content: question });
+        chatHistory.push({ role: 'assistant', content: `Activated "${element.text}".` });
+        saveTabState(currentTabId, {
+          url: pageData?.url,
+          pageData,
+          chatHistory,
+          outlineLines: _lastOutlineLines,
+          gistLine: _lastGistLine,
+        });
+        return;
+      }
+    }
+    // id hallucinated = fall thru to keyword dispatch
+  }
 
   // describe_page → falls through to answerQuestion below
 
@@ -1047,60 +1094,6 @@ if (!questionShaped && routed.tool === 'activate_element'){
       safeAnnounce('Could not find an answer on this page.', 'assertive');
     }
     return;
-  }
-
-
-  // fallback → falls through to the keyword regex below
-
-
-
-  // Navigation intent detection — jump directly without calling the LLM
-  const NAV_PATTERNS = /^(go to|navigate to|take me to|jump to|find|open|show me)\s+(.+)/i;
-  const navMatch = !questionShaped ? question.match(NAV_PATTERNS) : null;
-
-  if (navMatch) {
-    const target = navMatch[2].toLowerCase().trim();
-
-    // Search headings first
-    const heading = (pageData.headings || []).find(h =>
-      h.text.toLowerCase().includes(target)
-    );
-    if (heading) {
-      jumpToXPath(heading.xpath);
-      appendMsg('assistant', `Jumping to "${heading.text}"`);
-      if (_ttsEnabled) speak(`Jumping to ${heading.text}`);
-      else announceToSR(`Jumping to ${heading.text}`);
-      return;
-    }
-
-    // Search interactive elements
-    const element = (pageData.interactiveElements || []).find(el =>
-      el.text.toLowerCase().includes(target)
-    );
-    if (element) {
-      if (!activateElementViaContent(element.id, element.text, 'nav_pattern', question)) {
-        // destructive-label gate blocked activation; fall through to answerQuestion
-      } else {
-      appendMsg('assistant', `Opening "${element.text}"`);
-      if (_ttsEnabled) speak(`Opening ${element.text}`);
-      else announceToSR(`Opening ${element.text}`);
-      return;
-      }
-    }
-
-    // Search content links
-    const link = (pageData.mainContentLinks || []).find(l =>
-      l.text.toLowerCase().includes(target)
-    );
-    if (link) {
-      jumpToXPath(link.xpath);
-      appendMsg('assistant', `Jumping to "${link.text}"`);
-      if (_ttsEnabled) speak(`Jumping to ${link.text}`);
-      else announceToSR(`Jumping to ${link.text}`);
-      return;
-    }
-
-    // Nothing found — fall through to LLM
   }
 
   const typing = appendTyping();

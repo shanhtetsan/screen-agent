@@ -19916,8 +19916,17 @@ async function answerQuestion(question, pageData, history = []) {
 	else formsContext = "\n\nFORMS ON THIS PAGE: None detected.";
 	let contactContext = "";
 	if (pageData.contactInfo) contactContext = `\n\nCONTACT INFORMATION ON THIS PAGE:\nEmails: ${pageData.contactInfo.emails.join(", ") || "none"}\nPhones: ${pageData.contactInfo.phones.join(", ") || "none"}`;
+	let interactiveContext = "";
+	if (pageData.interactiveElements && pageData.interactiveElements.length > 0) {
+		const primary = pageData.interactiveElements.filter((e) => e.tier === "primary").slice(0, 30).map((e) => {
+			const state = e.state ? ` [${e.state}]` : "";
+			const role = e.role ? ` (${e.role})` : "";
+			return `- ${e.text}${role}${state}`;
+		});
+		if (primary.length > 0) interactiveContext = "\n\nINTERACTIVE ELEMENTS ON THIS PAGE:\n" + primary.join("\n");
+	}
 	if (engineStatus === "ready" && engine) try {
-		const prompt = `Page title: ${pageData.title}${formsContext}${contactContext}\n\nRelevant page sections:\n${contextStr}\n\nQuestion: ${question}`;
+		const prompt = `Page title: ${pageData.title}${formsContext}${contactContext}${interactiveContext}\n\nRelevant page sections:\n${contextStr}\n\nQuestion: ${question}`;
 		const answer = (await engine.chat.completions.create({
 			messages: [
 				{
@@ -20935,10 +20944,37 @@ async function sendQuestion() {
 		role: e.role
 	}));
 	console.log("[Router] sending elements:", primary.map((e) => e.label));
-	const routed = await routeUtterance(question, primary, chatHistory);
-	console.log("[Router] result:", routed);
 	const questionShaped = isQuestionShapedUtterance(question);
 	if (questionShaped) console.log("[Safety] Question-shape detected, forcing answer path:", question);
+	const navMatch = !questionShaped ? question.match(/^(go to|navigate to|take me to|jump to|find|open|show me)\s+(.+)/i) : null;
+	if (navMatch) {
+		const target = navMatch[2].toLowerCase().trim();
+		const heading = (pageData.headings || []).find((h) => h.text.toLowerCase().includes(target));
+		if (heading) {
+			jumpToXPath(heading.xpath);
+			appendMsg("assistant", `Jumping to "${heading.text}"`);
+			if (_ttsEnabled) speak(`Jumping to ${heading.text}`);
+			else announceToSR(`Jumping to ${heading.text}`);
+			return;
+		}
+		const element = (pageData.interactiveElements || []).find((el) => el.text.toLowerCase().includes(target));
+		if (element) if (!activateElementViaContent(element.id, element.text, "nav_pattern", question)) {} else {
+			appendMsg("assistant", `Opening "${element.text}"`);
+			if (_ttsEnabled) speak(`Opening ${element.text}`);
+			else announceToSR(`Opening ${element.text}`);
+			return;
+		}
+		const link = (pageData.mainContentLinks || []).find((l) => l.text.toLowerCase().includes(target));
+		if (link) {
+			jumpToXPath(link.xpath);
+			appendMsg("assistant", `Jumping to "${link.text}"`);
+			if (_ttsEnabled) speak(`Jumping to ${link.text}`);
+			else announceToSR(`Jumping to ${link.text}`);
+			return;
+		}
+	}
+	const routed = await routeUtterance(question, primary, chatHistory);
+	console.log("[Router] result:", routed);
 	if (!questionShaped && routed.tool === "activate_element") {
 		const element = (pageData.interactiveElements || []).find((e) => e.id === routed.args.id);
 		if (element) if (!activateElementViaContent(element.id, element.text, "tool_calling", question)) {} else {
@@ -21008,33 +21044,6 @@ async function sendQuestion() {
 			safeAnnounce("Could not find an answer on this page.", "assertive");
 		}
 		return;
-	}
-	const navMatch = !questionShaped ? question.match(/^(go to|navigate to|take me to|jump to|find|open|show me)\s+(.+)/i) : null;
-	if (navMatch) {
-		const target = navMatch[2].toLowerCase().trim();
-		const heading = (pageData.headings || []).find((h) => h.text.toLowerCase().includes(target));
-		if (heading) {
-			jumpToXPath(heading.xpath);
-			appendMsg("assistant", `Jumping to "${heading.text}"`);
-			if (_ttsEnabled) speak(`Jumping to ${heading.text}`);
-			else announceToSR(`Jumping to ${heading.text}`);
-			return;
-		}
-		const element = (pageData.interactiveElements || []).find((el) => el.text.toLowerCase().includes(target));
-		if (element) if (!activateElementViaContent(element.id, element.text, "nav_pattern", question)) {} else {
-			appendMsg("assistant", `Opening "${element.text}"`);
-			if (_ttsEnabled) speak(`Opening ${element.text}`);
-			else announceToSR(`Opening ${element.text}`);
-			return;
-		}
-		const link = (pageData.mainContentLinks || []).find((l) => l.text.toLowerCase().includes(target));
-		if (link) {
-			jumpToXPath(link.xpath);
-			appendMsg("assistant", `Jumping to "${link.text}"`);
-			if (_ttsEnabled) speak(`Jumping to ${link.text}`);
-			else announceToSR(`Jumping to ${link.text}`);
-			return;
-		}
 	}
 	const typing = appendTyping();
 	chatHistory.push({

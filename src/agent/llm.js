@@ -378,9 +378,24 @@ export async function answerQuestion(question, pageData, history = []) {
     contactContext = `\n\nCONTACT INFORMATION ON THIS PAGE:\nEmails: ${emails}\nPhones: ${phones}`;
   }
 
+  let interactiveContext = '';
+  if (pageData.interactiveElements && pageData.interactiveElements.length > 0) {
+    const primary = pageData.interactiveElements
+      .filter(e => e.tier === 'primary')
+      .slice(0, 30)
+      .map(e => {
+        const state = e.state ? ` [${e.state}]` : '';
+        const role = e.role ? ` (${e.role})` : '';
+        return `- ${e.text}${role}${state}`;
+      });
+    if (primary.length > 0) {
+      interactiveContext = '\n\nINTERACTIVE ELEMENTS ON THIS PAGE:\n' + primary.join('\n');
+    }
+  }
+
   if (engineStatus === 'ready' && engine) {
     try {
-      const prompt = `Page title: ${pageData.title}${formsContext}${contactContext}\n\nRelevant page sections:\n${contextStr}\n\nQuestion: ${question}`;
+      const prompt = `Page title: ${pageData.title}${formsContext}${contactContext}${interactiveContext}\n\nRelevant page sections:\n${contextStr}\n\nQuestion: ${question}`;
       const reply = await engine.chat.completions.create({
         messages: [
           { role: 'system', content: SYSTEM_QA },
