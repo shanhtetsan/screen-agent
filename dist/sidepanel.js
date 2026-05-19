@@ -20693,7 +20693,7 @@ async function checkMicAvailability() {
 					restoreOutline(saved);
 					restoreChatHistory(saved.chatHistory);
 					renderNavPanel(true);
-					if (_ttsEnabled && !_answerRecentlySpoken) speak("Welcome back. This page was analyzed earlier. Your previous conversation is here.");
+					if (_ttsEnabled && !_answerRecentlySpoken) speak("Welcome back. This page was analyzed earlier.");
 					requestCurrentPageAnalysis({
 						silent: true,
 						shouldSpeak: false

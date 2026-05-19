@@ -651,7 +651,7 @@ if (msg.type === 'TAB_SWITCHED') {
       restoreOutline(saved);
       restoreChatHistory(saved.chatHistory);
       renderNavPanel(true);
-      if (_ttsEnabled && !_answerRecentlySpoken) speak('Welcome back. This page was analyzed earlier. Your previous conversation is here.');
+      if (_ttsEnabled && !_answerRecentlySpoken) speak('Welcome back. This page was analyzed earlier.');
       // Always sync once from the live tab so manual interactions made while the
       // panel was closed don't leave us showing stale session snapshots.
       requestCurrentPageAnalysis({ silent: true, shouldSpeak: false });
