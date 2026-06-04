@@ -20946,7 +20946,7 @@ async function sendQuestion() {
 	console.log("[Router] sending elements:", primary.map((e) => e.label));
 	const questionShaped = isQuestionShapedUtterance(question);
 	if (questionShaped) console.log("[Safety] Question-shape detected, forcing answer path:", question);
-	const navMatch = !questionShaped ? question.match(/^(go to|navigate to|take me to|jump to|find|open|show me)\s+(.+)/i) : null;
+	const navMatch = !questionShaped ? question.match(/^(go to|navigate to|take me to|jump to|find|open|click|show me)\s+(.+)/i) : null;
 	if (navMatch) {
 		const target = navMatch[2].toLowerCase().trim();
 		const heading = (pageData.headings || []).find((h) => h.text.toLowerCase().includes(target));
@@ -21160,6 +21160,23 @@ function renderNavPanel(silent = false) {
 		el.textContent = msg;
 		return el;
 	}
+	const navSections = pageData.navSections || [];
+	if (navSections.length > 0) navSections.forEach((section) => {
+		const items = section.items || [];
+		if (items.length === 0) return;
+		details.appendChild(makeSection(`${section.label} (${items.length})`));
+		const chips = document.createElement("div");
+		chips.className = "flex flex-wrap gap-1.5";
+		items.forEach((item) => {
+			const chip = document.createElement("button");
+			chip.className = "text-xs px-3 py-1.5 rounded-full border border-[#333333] text-slate-300 bg-[#2a2a2a] hover:bg-violet-600 hover:text-white hover:border-violet-600 transition-colors cursor-pointer";
+			chip.textContent = item.text.slice(0, 50);
+			chip.setAttribute("aria-label", `Open ${item.text}`);
+			chip.addEventListener("click", () => openNavSectionItem(item));
+			chips.appendChild(chip);
+		});
+		details.appendChild(chips);
+	});
 	details.appendChild(makeSection("Key Actions"));
 	const keyLinks = pageData.keyActionLinks || [];
 	if (keyLinks.length > 0) {
@@ -21324,11 +21341,25 @@ function renderNavPanel(silent = false) {
 				}
 			})())}</span>`;
 			item.addEventListener("click", () => {
-				if (isExternalLink(link.href)) showLinkOptions(link.href, link.text);
-				else if (isSamePageAnchor(link.href)) {
-					jumpToXPath(link.xpath);
-					if (_ttsEnabled) speak("Jumping to section: " + link.text);
-				} else {
+				if (link.id) {
+					activateElementViaContent(link.id, link.text, "page_map_content_link");
+					if (_ttsEnabled) speak("Opening " + link.text);
+					return;
+				}
+				if (link.href && !isSamePageAnchor(link.href)) {
+					if (isExternalLink(link.href)) showLinkOptions(link.href, link.text);
+					else {
+						chrome.tabs.query({
+							active: true,
+							currentWindow: true
+						}, (tabs) => {
+							if (tabs[0]?.id) chrome.tabs.update(tabs[0].id, { url: link.href });
+						});
+						if (_ttsEnabled) speak("Opening " + link.text);
+					}
+					return;
+				}
+				if (link.xpath) {
 					jumpToXPath(link.xpath);
 					if (_ttsEnabled) speak("Jumping to: " + link.text);
 				}
@@ -21422,6 +21453,29 @@ function utteranceNamesWord(utterance, word) {
 * Side panel DevTools console: shows what we asked the tab to activate.
 * The actual click runs in content.js — open DevTools on the **web page tab** for `[Screen Agent] ...` logs there too.
 */
+function openNavSectionItem(item) {
+	if (item.href && !item.href.startsWith("#") && !item.href.startsWith("javascript:")) try {
+		const target = new URL(item.href, pageData?.url || window.location.href);
+		if (isExternalLink(target.href)) {
+			showLinkOptions(target.href, item.text);
+			return;
+		}
+		chrome.tabs.query({
+			active: true,
+			currentWindow: true
+		}, (tabs) => {
+			if (tabs[0]?.id) chrome.tabs.update(tabs[0].id, { url: target.href });
+		});
+		safeAnnounce(`Opening ${item.text}`, "assertive");
+		return;
+	} catch {}
+	if (item.xpath) {
+		jumpToXPath(item.xpath);
+		safeAnnounce(`Jumping to ${item.text}`, "assertive");
+		return;
+	}
+	safeAnnounce(`Could not open ${item.text}.`, "assertive");
+}
 function activateElementViaContent(id, text, reason = "ui", utterance = null) {
 	if (utterance != null && !reason.startsWith("page_map_")) {
 		const matched = labelHasDestructiveWord(text);

@@ -118,8 +118,21 @@ async function analyzeTab(tabId, reason, { forceFresh = false } = {}) {
 		wasAnalyzedBefore: false
 	};
 }
-chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
-	if (changeInfo.status === "complete") analyzeTab(tabId, "page_loaded");
+var pageLoadSettle = /* @__PURE__ */ new Map();
+function scheduleBrightspaceSettlePasses(tabId, url) {
+	if (!/brightspace|\/d2l\//i.test(url || "")) return;
+	const token = Date.now();
+	pageLoadSettle.set(tabId, token);
+	for (const delayMs of [2e3, 5e3]) setTimeout(() => {
+		if (pageLoadSettle.get(tabId) !== token) return;
+		extractionCache.delete(tabId);
+		analyzeTab(tabId, "page_settled");
+	}, delayMs);
+}
+chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+	if (changeInfo.status !== "complete") return;
+	analyzeTab(tabId, "page_loaded");
+	scheduleBrightspaceSettlePasses(tabId, tab?.url);
 });
 var spaNavigating = /* @__PURE__ */ new Map();
 chrome.webNavigation.onHistoryStateUpdated.addListener(({ tabId, frameId, url }) => {
@@ -154,6 +167,7 @@ chrome.tabs.onRemoved.addListener((tabId) => {
 	extractionCache.delete(tabId);
 	analyzeDebounce.delete(tabId);
 	spaNavigating.delete(tabId);
+	pageLoadSettle.delete(tabId);
 	lastTier2ContentAnalyzeOkAt.delete(tabId);
 	tier2AnalyzeInFlight.delete(tabId);
 });

@@ -285,6 +285,36 @@
 					items: allLinks
 				});
 			}
+			document.querySelectorAll("aside, [class*=\"sidebar\" i]").forEach((aside) => {
+				if (aside.closest("nav, [role=\"navigation\"]")) return;
+				const label = aside.getAttribute("aria-label")?.trim() || aside.querySelector("h1, h2, h3, nav")?.innerText?.trim() || "Main menu";
+				const items = [];
+				const seen = /* @__PURE__ */ new Set();
+				aside.querySelectorAll("a[href], button, [role=\"link\"], [role=\"menuitem\"]").forEach((el) => {
+					const style = getComputedStyle(el);
+					if (style.display === "none" || style.visibility === "hidden" || el.getClientRects().length === 0) return;
+					const text = normalizeText(el.getAttribute("aria-label") || el.innerText || el.textContent || "");
+					if (!text || text.length > 60) return;
+					const key = text.toLowerCase();
+					if (seen.has(key)) return;
+					seen.add(key);
+					items.push({
+						text,
+						href: el.href || el.getAttribute("href") || "",
+						rawHref: el.getAttribute("href") || "",
+						xpath: getXPath(el),
+						hasChildren: false,
+						children: []
+					});
+				});
+				const filtered = items.filter((item) => !UTILITY.has(item.text.toLowerCase()));
+				if (filtered.length === 0) return;
+				if (sections.some((s) => s.label === label)) return;
+				sections.push({
+					label,
+					items: filtered
+				});
+			});
 			return sections;
 		}
 		function extractInteractiveElements() {
@@ -652,7 +682,7 @@
 				});
 			});
 			const shadowContent = extractShadowContent();
-			const mainContentLinks = extractMainContentLinks(contentRoot);
+			const mainContentLinks = mergeContentLinks(extractMainContentLinks(contentRoot), extractBrightspaceHomeCourses());
 			const menuLinks = extractMenuLinks();
 			const forms = extractForms();
 			const contactInfo = extractContactInfo(shadowContent.shadowContactText);
@@ -749,6 +779,60 @@
 				shadowButtons: shadowContent.shadowButtons,
 				shadowContactText: shadowContent.shadowContactText
 			};
+		}
+		/** Course tiles on Brightspace home — often lack href until shadow DOM hydrates. */
+		function extractBrightspaceHomeCourses() {
+			if (getSiteProfile() !== "brightspace") return [];
+			const widget = document.querySelector("d2l-my-courses") || document.querySelector("d2l-enrollment-card-grid") || document.querySelector("[class*=\"my-courses\" i]");
+			if (!widget) return [];
+			const COURSE_HREF = /\/d2l\/(home|le)\//i;
+			const SKIP_TEXT = /^(select a course|my courses|view all|show all|pinned|all|organizations|course image)$/i;
+			const seen = /* @__PURE__ */ new Set();
+			const results = [];
+			function addCourse(el, text, href) {
+				const normalized = normalizeText(text);
+				if (!normalized || normalized.length < 3 || SKIP_TEXT.test(normalized)) return;
+				const key = (href || normalized).toLowerCase();
+				if (seen.has(key)) return;
+				seen.add(key);
+				if (!el.dataset.screenAgentId) el.dataset.screenAgentId = "sa-" + crypto.randomUUID();
+				results.push({
+					text: normalized.slice(0, 100),
+					href: href || "",
+					rawHref: el.getAttribute("href") || "",
+					xpath: getXPath(el),
+					id: el.dataset.screenAgentId
+				});
+			}
+			for (const el of walkAll(widget)) {
+				const tag = el.tagName.toLowerCase();
+				const rawHref = el.getAttribute("href") || "";
+				let resolvedHref = "";
+				if (rawHref) try {
+					const u = new URL(rawHref, window.location.href);
+					if (COURSE_HREF.test(u.pathname)) resolvedHref = u.href;
+				} catch {}
+				if (!resolvedHref && tag === "a" && el.href && COURSE_HREF.test(el.href)) resolvedHref = el.href;
+				if (!(tag === "d2l-enrollment-card" || tag === "d2l-link" || tag.includes("enrollment") && !!rawHref || tag === "a" && !!resolvedHref)) continue;
+				let text = el.getAttribute("aria-label") || el.getAttribute("text") || el.getAttribute("heading") || el.innerText || "";
+				if (tag.includes("card") || tag.includes("tile")) {
+					const titleEl = el.querySelector("h2, h3, [class*=\"title\" i], d2l-card-heading, [slot=\"header\"]");
+					if (titleEl) text = titleEl.getAttribute("aria-label") || titleEl.getAttribute("text") || titleEl.innerText || text;
+				}
+				if (resolvedHref || tag === "d2l-enrollment-card" || tag.includes("enrollment-card")) addCourse(el, text, resolvedHref);
+			}
+			return results.slice(0, 25);
+		}
+		function mergeContentLinks(...groups) {
+			const seen = /* @__PURE__ */ new Set();
+			const merged = [];
+			for (const links of groups) for (const l of links) {
+				const key = (l.href || l.text || "").toLowerCase();
+				if (!key || seen.has(key)) continue;
+				seen.add(key);
+				merged.push(l);
+			}
+			return merged;
 		}
 		function extractMainContentLinks(contentRoot) {
 			const GENERIC = new Set([

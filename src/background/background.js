@@ -138,8 +138,26 @@ async function analyzeTab(tabId, reason, { forceFresh = false } = {}) {
 }
 
 
-chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
-  if (changeInfo.status === 'complete') analyzeTab(tabId, 'page_loaded');
+// Brightspace home widgets (d2l-my-courses) hydrate after the first page_loaded pass.
+const pageLoadSettle = new Map(); // tabId → token
+
+function scheduleBrightspaceSettlePasses(tabId, url) {
+  if (!/brightspace|\/d2l\//i.test(url || '')) return;
+  const token = Date.now();
+  pageLoadSettle.set(tabId, token);
+  for (const delayMs of [2000, 5000]) {
+    setTimeout(() => {
+      if (pageLoadSettle.get(tabId) !== token) return;
+      extractionCache.delete(tabId);
+      analyzeTab(tabId, 'page_settled');
+    }, delayMs);
+  }
+}
+
+chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+  if (changeInfo.status !== 'complete') return;
+  analyzeTab(tabId, 'page_loaded');
+  scheduleBrightspaceSettlePasses(tabId, tab?.url);
 });
 
 // SPA navigations (pushState / replaceState) — only re-analyse the active tab
@@ -185,6 +203,7 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   extractionCache.delete(tabId);
   analyzeDebounce.delete(tabId);
   spaNavigating.delete(tabId);
+  pageLoadSettle.delete(tabId);
   lastTier2ContentAnalyzeOkAt.delete(tabId);
   tier2AnalyzeInFlight.delete(tabId);
 });
