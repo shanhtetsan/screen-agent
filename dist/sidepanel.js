@@ -29504,6 +29504,9 @@ function setEnabled(enabled) {
 	if (!enabled) stop();
 	_enabled = enabled;
 }
+function isSpeaking() {
+	return _speaking;
+}
 function isPaused() {
 	return _paused;
 }
@@ -29560,195 +29563,6 @@ var useStore = create((set, get) => ({
 		set({ ttsRate: rate });
 	}
 }));
-//#endregion
-//#region src/ui/sidepanel/hooks/useAnnounce.ts
-function useAnnounce() {
-	const srMode = useStore((s) => s.srMode);
-	return { announce: (0, import_react.useCallback)((text) => {
-		if (srMode) return;
-		const region = document.getElementById("announce-region");
-		if (!region) return;
-		region.textContent = "";
-		requestAnimationFrame(() => {
-			requestAnimationFrame(() => {
-				region.textContent = text;
-			});
-		});
-	}, [srMode]) };
-}
-function writeAssertive(text) {
-	const region = document.getElementById("assertive-region");
-	if (!region) return;
-	region.textContent = "";
-	setTimeout(() => {
-		region.textContent = text;
-	}, 50);
-}
-//#endregion
-//#region node_modules/react/cjs/react-jsx-runtime.production.js
-/**
-* @license React
-* react-jsx-runtime.production.js
-*
-* Copyright (c) Meta Platforms, Inc. and affiliates.
-*
-* This source code is licensed under the MIT license found in the
-* LICENSE file in the root directory of this source tree.
-*/
-var require_react_jsx_runtime_production = /* @__PURE__ */ __commonJSMin(((exports) => {
-	var REACT_ELEMENT_TYPE = Symbol.for("react.transitional.element");
-	function jsxProd(type, config, maybeKey) {
-		var key = null;
-		void 0 !== maybeKey && (key = "" + maybeKey);
-		void 0 !== config.key && (key = "" + config.key);
-		if ("key" in config) {
-			maybeKey = {};
-			for (var propName in config) "key" !== propName && (maybeKey[propName] = config[propName]);
-		} else maybeKey = config;
-		config = maybeKey.ref;
-		return {
-			$$typeof: REACT_ELEMENT_TYPE,
-			type,
-			key,
-			ref: void 0 !== config ? config : null,
-			props: maybeKey
-		};
-	}
-	exports.jsx = jsxProd;
-	exports.jsxs = jsxProd;
-}));
-//#endregion
-//#region src/ui/sidepanel/components/ModelStatus.tsx
-var import_jsx_runtime = (/* @__PURE__ */ __commonJSMin(((exports, module) => {
-	module.exports = require_react_jsx_runtime_production();
-})))();
-function ModelStatus() {
-	const modelStatus = useStore((s) => s.modelStatus);
-	const modelProgress = useStore((s) => s.modelProgress);
-	const setModelStatus = useStore((s) => s.setModelStatus);
-	const setModelProgress = useStore((s) => s.setModelProgress);
-	const { announce } = useAnnounce();
-	const lastBucket = (0, import_react.useRef)(-1);
-	(0, import_react.useEffect)(() => {
-		function handler(e) {
-			const { progress } = e.detail;
-			setModelProgress(progress);
-			const bucket = Math.floor(progress * 4);
-			if (bucket > lastBucket.current) {
-				lastBucket.current = bucket;
-				if (progress >= 1) {
-					setModelStatus("ready");
-					announce("AI model ready. You can now speak or type your command.");
-				} else announce(`Loading AI model: ${Math.round(progress * 100)}%`);
-			}
-		}
-		window.addEventListener("llm:progress", handler);
-		return () => window.removeEventListener("llm:progress", handler);
-	}, [
-		setModelStatus,
-		setModelProgress,
-		announce
-	]);
-	if (modelStatus === "ready") return null;
-	if (modelStatus === "error") return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-		role: "alert",
-		className: "flex items-center gap-2 px-4 py-2 bg-red-900 text-red-200 text-sm",
-		children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-			"aria-hidden": "true",
-			children: "⚠"
-		}), "AI model failed to load. Please reload the extension."]
-	});
-	const pct = Math.round(modelProgress * 100);
-	return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-		role: "status",
-		"aria-label": `Loading AI model: ${pct}%`,
-		className: "flex flex-col gap-1 px-4 py-2 bg-gray-800 border-b border-gray-700",
-		children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
-			className: "text-xs text-gray-400",
-			children: [
-				"Loading AI model… ",
-				pct,
-				"%"
-			]
-		}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-			className: "w-full h-1 bg-gray-700 rounded-full overflow-hidden",
-			children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-				className: "h-full bg-green-400 transition-all duration-300",
-				style: { width: `${pct}%` }
-			})
-		})]
-	});
-}
-//#endregion
-//#region src/ui/sidepanel/components/Chat.tsx
-var STATUS_LABEL = {
-	observing: "Reading page…",
-	thinking: "Thinking…",
-	acting: "Acting on page…"
-};
-function Chat() {
-	const messages = useStore((s) => s.messages);
-	const loopStatus = useStore((s) => s.loopStatus);
-	const srMode = useStore((s) => s.srMode);
-	const bottomRef = (0, import_react.useRef)(null);
-	const latestAssistantRef = (0, import_react.useRef)(null);
-	(0, import_react.useEffect)(() => {
-		bottomRef.current?.scrollIntoView({ behavior: "smooth" });
-	}, [messages.length, loopStatus]);
-	(0, import_react.useEffect)(() => {
-		if (!srMode) return;
-		if (messages[messages.length - 1]?.role !== "assistant") return;
-		const id = setTimeout(() => {
-			latestAssistantRef.current?.focus();
-		}, 100);
-		return () => clearTimeout(id);
-	}, [messages.length, srMode]);
-	const statusLabel = STATUS_LABEL[loopStatus] ?? "";
-	return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-		className: "flex flex-col flex-1 overflow-y-auto p-3 gap-3 min-h-0",
-		children: [
-			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-				id: "announce-region",
-				role: "status",
-				"aria-live": "polite",
-				"aria-atomic": "true",
-				className: "sr-only"
-			}),
-			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-				id: "assertive-region",
-				role: "alert",
-				"aria-live": "assertive",
-				"aria-atomic": "true",
-				className: "sr-only"
-			}),
-			messages.length === 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
-				className: "text-gray-500 text-sm text-center mt-8",
-				children: "Say or type a command to get started."
-			}),
-			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("ul", {
-				role: "log",
-				"aria-label": "Conversation",
-				className: "flex flex-col gap-3 list-none p-0 m-0",
-				children: messages.map((msg, i) => {
-					const isLatestAssistant = msg.role === "assistant" && i === messages.length - 1;
-					return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("li", {
-						ref: isLatestAssistant ? latestAssistantRef : null,
-						tabIndex: isLatestAssistant && srMode ? -1 : void 0,
-						"aria-label": msg.role === "user" ? `You said: ${msg.text}` : `Screen Agent: ${msg.text}`,
-						className: msg.role === "user" ? "self-end max-w-[85%] rounded-2xl rounded-br-sm px-3 py-2 bg-blue-700 text-white text-sm" : "self-start max-w-[85%] rounded-2xl rounded-bl-sm px-3 py-2 bg-gray-700 text-gray-100 text-sm",
-						children: msg.text
-					}, msg.id);
-				})
-			}),
-			statusLabel && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
-				"aria-live": "polite",
-				className: "self-start text-xs text-green-400 italic animate-pulse",
-				children: statusLabel
-			}),
-			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { ref: bottomRef })
-		]
-	});
-}
 //#endregion
 //#region node_modules/zod/v4/core/core.js
 var _a$1;
@@ -34494,6 +34308,30 @@ async function runLoop(task, callbacks = {}) {
 	};
 }
 //#endregion
+//#region src/ui/sidepanel/hooks/useAnnounce.ts
+function useAnnounce() {
+	const srMode = useStore((s) => s.srMode);
+	return { announce: (0, import_react.useCallback)((text) => {
+		if (srMode) return;
+		const region = document.getElementById("announce-region");
+		if (!region) return;
+		region.textContent = "";
+		requestAnimationFrame(() => {
+			requestAnimationFrame(() => {
+				region.textContent = text;
+			});
+		});
+	}, [srMode]) };
+}
+function writeAssertive(text) {
+	const region = document.getElementById("assertive-region");
+	if (!region) return;
+	region.textContent = "";
+	setTimeout(() => {
+		region.textContent = text;
+	}, 50);
+}
+//#endregion
 //#region src/ui/sidepanel/hooks/useLoop.ts
 var STATUS_TEXT = {
 	observing: "Reading the page...",
@@ -34540,6 +34378,191 @@ function useLoop() {
 		if (srMode) writeAssertive(result.message);
 		else speak(result.message);
 	}, [announce]) };
+}
+//#endregion
+//#region src/ui/sidepanel/components/emptyStateData.ts
+var EXAMPLE_GROUPS = [
+	{
+		group: "Read the page",
+		headingId: "eg-read",
+		commands: ["What is this page about?", "What are the main sections?"]
+	},
+	{
+		group: "Navigate",
+		headingId: "eg-nav",
+		commands: ["Go to the history section"]
+	},
+	{
+		group: "Take action",
+		headingId: "eg-act",
+		commands: ["Click log in", "Search for wireless headphones"]
+	}
+];
+var KEYBOARD_HINT = "Press Alt+Shift+Q to speak anytime";
+//#endregion
+//#region node_modules/react/cjs/react-jsx-runtime.production.js
+/**
+* @license React
+* react-jsx-runtime.production.js
+*
+* Copyright (c) Meta Platforms, Inc. and affiliates.
+*
+* This source code is licensed under the MIT license found in the
+* LICENSE file in the root directory of this source tree.
+*/
+var require_react_jsx_runtime_production = /* @__PURE__ */ __commonJSMin(((exports) => {
+	var REACT_ELEMENT_TYPE = Symbol.for("react.transitional.element");
+	function jsxProd(type, config, maybeKey) {
+		var key = null;
+		void 0 !== maybeKey && (key = "" + maybeKey);
+		void 0 !== config.key && (key = "" + config.key);
+		if ("key" in config) {
+			maybeKey = {};
+			for (var propName in config) "key" !== propName && (maybeKey[propName] = config[propName]);
+		} else maybeKey = config;
+		config = maybeKey.ref;
+		return {
+			$$typeof: REACT_ELEMENT_TYPE,
+			type,
+			key,
+			ref: void 0 !== config ? config : null,
+			props: maybeKey
+		};
+	}
+	exports.jsx = jsxProd;
+	exports.jsxs = jsxProd;
+}));
+//#endregion
+//#region src/ui/sidepanel/components/EmptyState.tsx
+var import_jsx_runtime = (/* @__PURE__ */ __commonJSMin(((exports, module) => {
+	module.exports = require_react_jsx_runtime_production();
+})))();
+function EmptyState({ onSubmit }) {
+	const loopStatus = useStore((s) => s.loopStatus);
+	const isDisabled = useStore((s) => s.modelStatus) !== "ready" || loopStatus === "observing" || loopStatus === "thinking" || loopStatus === "acting";
+	return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", {
+		"aria-label": "Getting started",
+		className: "flex flex-col items-center gap-6 px-4 pt-8 pb-6 w-full",
+		children: [
+			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+				className: "flex flex-col items-center gap-3 text-center",
+				children: [
+					/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+						"aria-hidden": "true",
+						className: "w-11 h-11 rounded-full bg-green-900 border border-green-600 flex items-center justify-center text-green-300 text-lg select-none",
+						children: "◎"
+					}),
+					/* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", {
+						className: "text-white font-semibold text-lg tracking-tight",
+						children: "Screen Agent"
+					}),
+					/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+						className: "text-gray-400 text-sm leading-snug max-w-xs",
+						children: "Control and read any page by voice or text. Try one of these:"
+					})
+				]
+			}),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+				className: "w-full flex flex-col gap-5",
+				children: EXAMPLE_GROUPS.map(({ group, headingId, commands }) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: "flex flex-col gap-1.5",
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", {
+						id: headingId,
+						className: "text-[10px] font-semibold text-gray-500 uppercase tracking-widest px-1",
+						children: group
+					}), commands.map((cmd) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+						type: "button",
+						onClick: () => {
+							onSubmit(cmd);
+						},
+						disabled: isDisabled,
+						"aria-describedby": headingId,
+						className: [
+							"w-full text-left px-3 py-2.5 rounded-lg border text-sm transition-colors",
+							"focus:outline-none focus:ring-2 focus:ring-green-400 focus:ring-offset-1",
+							"focus:ring-offset-gray-900 min-h-[40px]",
+							isDisabled ? "border-gray-700 bg-gray-800/50 text-gray-500 cursor-not-allowed opacity-60" : "border-gray-700 bg-gray-800 text-gray-100 hover:bg-gray-700 hover:border-gray-500 cursor-pointer"
+						].join(" "),
+						children: cmd
+					}, cmd))]
+				}, group))
+			}),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+				className: "text-[11px] text-gray-500 text-center leading-relaxed",
+				children: KEYBOARD_HINT.split("Alt+Shift+Q").map((part, i, arr) => i < arr.length - 1 ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_react.Fragment, { children: [part, /* @__PURE__ */ (0, import_jsx_runtime.jsx)("kbd", {
+					className: "px-1.5 py-0.5 mx-0.5 rounded bg-gray-800 border border-gray-600 text-gray-300 font-mono text-[10px]",
+					children: "Alt+Shift+Q"
+				})] }, i) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_react.Fragment, { children: part }, i))
+			})
+		]
+	});
+}
+//#endregion
+//#region src/ui/sidepanel/components/Chat.tsx
+var STATUS_LABEL = {
+	observing: "Reading page…",
+	thinking: "Thinking…",
+	acting: "Acting on page…"
+};
+function Chat() {
+	const messages = useStore((s) => s.messages);
+	const loopStatus = useStore((s) => s.loopStatus);
+	const srMode = useStore((s) => s.srMode);
+	const { submit } = useLoop();
+	const bottomRef = (0, import_react.useRef)(null);
+	const latestAssistantRef = (0, import_react.useRef)(null);
+	(0, import_react.useEffect)(() => {
+		bottomRef.current?.scrollIntoView({ behavior: "smooth" });
+	}, [messages.length, loopStatus]);
+	(0, import_react.useEffect)(() => {
+		if (!srMode) return;
+		if (messages[messages.length - 1]?.role !== "assistant") return;
+		const id = setTimeout(() => {
+			latestAssistantRef.current?.focus();
+		}, 100);
+		return () => clearTimeout(id);
+	}, [messages.length, srMode]);
+	const statusLabel = STATUS_LABEL[loopStatus] ?? "";
+	return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+		className: "flex flex-col flex-1 overflow-y-auto p-3 gap-3 min-h-0",
+		children: [
+			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+				id: "announce-region",
+				role: "status",
+				"aria-live": "polite",
+				"aria-atomic": "true",
+				className: "sr-only"
+			}),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+				id: "assertive-region",
+				role: "alert",
+				"aria-live": "assertive",
+				"aria-atomic": "true",
+				className: "sr-only"
+			}),
+			messages.length === 0 ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(EmptyState, { onSubmit: submit }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ul", {
+				role: "log",
+				"aria-label": "Conversation",
+				className: "flex flex-col gap-3 list-none p-0 m-0",
+				children: messages.map((msg, i) => {
+					const isLatestAssistant = msg.role === "assistant" && i === messages.length - 1;
+					return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("li", {
+						ref: isLatestAssistant ? latestAssistantRef : null,
+						tabIndex: isLatestAssistant && srMode ? -1 : void 0,
+						"aria-label": msg.role === "user" ? `You said: ${msg.text}` : `Screen Agent: ${msg.text}`,
+						className: msg.role === "user" ? "self-end max-w-[85%] rounded-2xl rounded-br-sm px-3 py-2 bg-blue-700 text-white text-sm" : "self-start max-w-[85%] rounded-2xl rounded-bl-sm px-3 py-2 bg-gray-700 text-gray-100 text-sm",
+						children: msg.text
+					}, msg.id);
+				})
+			}),
+			statusLabel && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+				"aria-live": "polite",
+				className: "self-start text-xs text-green-400 italic animate-pulse",
+				children: statusLabel
+			}),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { ref: bottomRef })
+		]
+	});
 }
 //#endregion
 //#region src/ui/sidepanel/hooks/useVoice.ts
@@ -34681,124 +34704,254 @@ function Input() {
 	});
 }
 //#endregion
-//#region src/ui/sidepanel/components/TTSControls.tsx
-function TTSControls() {
+//#region src/ui/sidepanel/components/Toolbar.tsx
+function useMicPermission() {
+	const [perm, setPerm] = (0, import_react.useState)("unknown");
+	(0, import_react.useEffect)(() => {
+		if (!navigator.permissions) return;
+		navigator.permissions.query({ name: "microphone" }).then((status) => {
+			setPerm(status.state);
+			status.addEventListener("change", () => setPerm(status.state));
+		}).catch(() => setPerm("unknown"));
+	}, []);
+	return perm;
+}
+function Dot({ color }) {
+	return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+		"aria-hidden": "true",
+		className: `inline-block w-2 h-2 rounded-full flex-none ${{
+			green: "bg-green-400",
+			amber: "bg-amber-400 animate-pulse",
+			red: "bg-red-400",
+			gray: "bg-gray-500 animate-pulse"
+		}[color]}`
+	});
+}
+function Tip({ label, children }) {
+	return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+		className: "relative group",
+		children: [children, /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+			className: [
+				"pointer-events-none absolute bottom-full left-1/2 -translate-x-1/2 mb-1.5",
+				"px-2 py-1 text-[11px] leading-none text-white",
+				"bg-gray-900 border border-gray-700 rounded shadow-lg whitespace-nowrap z-30",
+				"opacity-0 transition-opacity duration-100",
+				"group-hover:opacity-100 group-focus-within:opacity-100"
+			].join(" "),
+			children: label
+		})]
+	});
+}
+function IconBtn({ label, onClick, disabled = false, pressed, active, children }) {
+	return /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Tip, {
+		label,
+		children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+			type: "button",
+			"aria-label": label,
+			"aria-pressed": pressed,
+			onClick,
+			disabled,
+			className: [
+				"w-7 h-7 flex items-center justify-center rounded text-sm leading-none",
+				"transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-green-400",
+				disabled ? "opacity-30 cursor-not-allowed text-gray-500 bg-gray-700" : active ? "bg-violet-700 text-white hover:bg-violet-600" : "bg-gray-700 text-gray-200 hover:bg-gray-600 hover:text-white"
+			].join(" "),
+			children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+				"aria-hidden": "true",
+				children
+			})
+		})
+	});
+}
+function Toolbar() {
+	const modelStatus = useStore((s) => s.modelStatus);
+	const modelProgress = useStore((s) => s.modelProgress);
+	const setModelStatus = useStore((s) => s.setModelStatus);
+	const setModelProgress = useStore((s) => s.setModelProgress);
 	const srMode = useStore((s) => s.srMode);
 	const toggleSRMode = useStore((s) => s.toggleSRMode);
-	const setTTSRate = useStore((s) => s.setTTSRate);
 	const ttsRate = useStore((s) => s.ttsRate);
+	const setTTSRate = useStore((s) => s.setTTSRate);
+	const { announce } = useAnnounce();
+	const lastBucket = (0, import_react.useRef)(-1);
+	const prevMicRef = (0, import_react.useRef)("unknown");
+	const [speaking, setSpeaking] = (0, import_react.useState)(false);
 	const [paused, setPaused] = (0, import_react.useState)(false);
+	const micPerm = useMicPermission();
 	(0, import_react.useEffect)(() => {
-		const interval = setInterval(() => {
+		const id = setInterval(() => {
+			setSpeaking(isSpeaking());
 			setPaused(isPaused());
 		}, 200);
-		return () => clearInterval(interval);
+		return () => clearInterval(id);
 	}, []);
-	function handleStopClick() {
-		stop();
-		setPaused(false);
-	}
-	function handlePauseResumeClick() {
-		if (paused) {
-			resume();
-			setPaused(false);
-		} else {
-			pause();
-			setPaused(true);
+	(0, import_react.useEffect)(() => {
+		function onProgress(e) {
+			const { progress } = e.detail;
+			setModelProgress(progress);
+			const bucket = Math.floor(progress * 4);
+			if (bucket > lastBucket.current) {
+				lastBucket.current = bucket;
+				if (progress >= 1) {
+					setModelStatus("ready");
+					announce("AI model ready. You can now speak or type your command.");
+				} else announce(`Loading AI model: ${Math.round(progress * 100)}%`);
+			}
 		}
-	}
-	function handleRateChange(e) {
-		setTTSRate(parseFloat(e.target.value));
-	}
+		window.addEventListener("llm:progress", onProgress);
+		return () => window.removeEventListener("llm:progress", onProgress);
+	}, [
+		setModelStatus,
+		setModelProgress,
+		announce
+	]);
+	(0, import_react.useEffect)(() => {
+		if (prevMicRef.current === "unknown") {
+			prevMicRef.current = micPerm;
+			return;
+		}
+		if (micPerm === "granted" && prevMicRef.current !== "granted") announce("Microphone access granted. Voice input is now available.");
+		else if (micPerm === "denied" && prevMicRef.current !== "denied") announce("Microphone access denied. Voice input will not work.");
+		prevMicRef.current = micPerm;
+	}, [micPerm, announce]);
+	const pct = Math.round(modelProgress * 100);
+	const isReady = modelStatus === "ready";
+	const isError = modelStatus === "error";
+	const isLoading = modelStatus === "loading";
+	const modelDotColor = isReady ? "green" : isError ? "red" : "gray";
+	const modelText = isReady ? "Ready · on-device" : isError ? "Model error · reload extension" : `Loading model… ${pct}%`;
+	const modelTextCls = isReady ? "text-green-400" : isError ? "text-red-400" : "text-gray-400";
+	const micGranted = micPerm === "granted";
+	const micKnown = micPerm !== "unknown";
+	const micDotColor = micGranted ? "green" : micPerm === "denied" ? "red" : "amber";
+	const micText = micGranted ? "Mic on" : "Mic off";
+	const micTextCls = micGranted ? "text-green-400" : micPerm === "denied" ? "text-red-400" : "text-amber-400";
+	const isSpeakingActive = speaking && !paused;
+	const playLabel = paused ? "Resume" : "Play";
+	const srLabel = `Screen reader mode: ${srMode ? "on" : "off"}`;
 	return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-		className: "flex items-center gap-2 px-3 py-1.5 border-t border-gray-700 bg-gray-900 text-xs",
-		"aria-label": "Text-to-speech controls",
-		children: [
-			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
-				type: "button",
-				onClick: handleStopClick,
-				disabled: srMode,
-				"aria-label": "Stop speaking",
-				title: "Stop",
-				className: "w-7 h-7 rounded flex items-center justify-center bg-gray-700 text-gray-300 hover:bg-gray-600 disabled:opacity-40 disabled:cursor-not-allowed",
-				children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-					"aria-hidden": "true",
-					children: "■"
-				})
-			}),
-			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
-				type: "button",
-				onClick: handlePauseResumeClick,
-				disabled: srMode,
-				"aria-label": paused ? "Resume speaking" : "Pause speaking",
-				"aria-pressed": paused,
-				title: paused ? "Resume" : "Pause",
-				className: "w-7 h-7 rounded flex items-center justify-center bg-gray-700 text-gray-300 hover:bg-gray-600 disabled:opacity-40 disabled:cursor-not-allowed",
-				children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-					"aria-hidden": "true",
-					children: paused ? "&#9654;" : "&#9646;&#9646;"
-				})
-			}),
-			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
-				className: "flex items-center gap-1.5 flex-1",
+		className: "mx-2 mb-2 rounded-xl border border-gray-700 bg-gray-800",
+		children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+			className: "flex items-center gap-2 px-3 py-2 border-b border-gray-700",
+			children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+				className: "flex items-center gap-1.5 flex-1 min-w-0",
+				"aria-live": "polite",
+				"aria-atomic": "true",
 				children: [
+					/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Dot, { color: modelDotColor }),
 					/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-						className: "text-gray-400 whitespace-nowrap",
-						"aria-hidden": "true",
-						children: "Speed"
+						className: `text-xs truncate ${modelTextCls}`,
+						children: modelText
 					}),
-					/* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
-						type: "range",
-						min: "0.5",
-						max: "2.5",
-						step: "0.1",
-						value: ttsRate,
-						onChange: handleRateChange,
-						disabled: srMode,
-						"aria-label": `Speech rate: ${ttsRate.toFixed(1)} times`,
-						"aria-valuemin": .5,
-						"aria-valuemax": 2.5,
-						"aria-valuenow": ttsRate,
-						"aria-valuetext": `${ttsRate.toFixed(1)} times`,
-						className: "flex-1 accent-violet-500 disabled:opacity-40"
-					}),
-					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
-						className: "text-gray-300 w-8 text-right tabular-nums",
-						"aria-hidden": "true",
-						children: [ttsRate.toFixed(1), "×"]
+					isLoading && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+						role: "progressbar",
+						"aria-valuenow": pct,
+						"aria-valuemin": 0,
+						"aria-valuemax": 100,
+						"aria-label": `Loading AI model: ${pct}%`,
+						className: "ml-1 w-12 h-1 bg-gray-700 rounded-full overflow-hidden flex-none",
+						children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+							className: "h-full bg-green-400 transition-all duration-300",
+							style: { width: `${pct}%` }
+						})
 					})
 				]
-			}),
-			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
-				type: "button",
-				onClick: toggleSRMode,
-				"aria-pressed": srMode,
-				"aria-label": srMode ? "Disable screen reader mode" : "Enable screen reader mode",
-				title: "SR mode",
-				className: ["px-2 py-1 rounded text-xs font-mono border transition-colors", srMode ? "bg-violet-600 text-white border-violet-500" : "bg-gray-800 text-gray-400 border-gray-600 hover:bg-gray-700"].join(" "),
-				children: "SR"
-			})
-		]
+			}), micKnown && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+				className: "flex items-center gap-1 flex-none",
+				"aria-live": "polite",
+				"aria-atomic": "true",
+				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Dot, { color: micDotColor }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+					className: `text-xs ${micTextCls}`,
+					children: micText
+				})]
+			})]
+		}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+			className: "flex items-center gap-1.5 px-3 py-2",
+			"aria-label": "Text-to-speech controls",
+			children: [
+				/* @__PURE__ */ (0, import_jsx_runtime.jsx)(IconBtn, {
+					label: playLabel,
+					onClick: () => {
+						if (paused) resume();
+					},
+					disabled: !paused,
+					children: "▶"
+				}),
+				/* @__PURE__ */ (0, import_jsx_runtime.jsx)(IconBtn, {
+					label: "Pause",
+					onClick: () => pause(),
+					disabled: !isSpeakingActive,
+					children: "⏸"
+				}),
+				/* @__PURE__ */ (0, import_jsx_runtime.jsx)(IconBtn, {
+					label: "Stop",
+					onClick: () => stop(),
+					disabled: !speaking,
+					children: "⏹"
+				}),
+				/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+					"aria-hidden": "true",
+					className: "w-px h-4 bg-gray-600 mx-0.5 flex-none"
+				}),
+				/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
+					className: "flex items-center gap-1.5 flex-1 min-w-0",
+					children: [
+						/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+							className: "text-[10px] text-gray-400 whitespace-nowrap",
+							"aria-hidden": "true",
+							children: "Speed"
+						}),
+						/* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+							type: "range",
+							min: "0.5",
+							max: "2.5",
+							step: "0.1",
+							value: ttsRate,
+							onChange: (e) => setTTSRate(parseFloat(e.target.value)),
+							disabled: srMode,
+							"aria-label": `Speech speed: ${ttsRate.toFixed(1)} times normal`,
+							"aria-valuemin": .5,
+							"aria-valuemax": 2.5,
+							"aria-valuenow": ttsRate,
+							"aria-valuetext": `${ttsRate.toFixed(1)} times normal`,
+							className: "flex-1 accent-violet-500 disabled:opacity-40 min-w-0"
+						}),
+						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+							className: "text-[10px] text-gray-300 w-7 text-right tabular-nums flex-none",
+							"aria-hidden": "true",
+							children: [ttsRate.toFixed(1), "×"]
+						})
+					]
+				}),
+				/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+					"aria-hidden": "true",
+					className: "w-px h-4 bg-gray-600 mx-0.5 flex-none"
+				}),
+				/* @__PURE__ */ (0, import_jsx_runtime.jsx)(IconBtn, {
+					label: srLabel,
+					onClick: toggleSRMode,
+					pressed: srMode,
+					active: srMode,
+					children: "SR"
+				})
+			]
+		})]
 	});
 }
 //#endregion
 //#region src/ui/sidepanel/App.tsx
 function App() {
 	const setModelStatus = useStore((s) => s.setModelStatus);
-	const setModelProgress = useStore((s) => s.setModelProgress);
 	const toggleSRMode = useStore((s) => s.toggleSRMode);
 	const initialized = (0, import_react.useRef)(false);
 	(0, import_react.useEffect)(() => {
 		if (initialized.current) return;
 		initialized.current = true;
 		loadPrefs();
-		initEngine().then(() => {
-			setModelStatus("ready");
-			setModelProgress(1);
-		}).catch(() => {
+		initEngine().catch(() => {
 			setModelStatus("error");
 		});
-	}, [setModelStatus, setModelProgress]);
+	}, [setModelStatus]);
 	(0, import_react.useEffect)(() => {
 		function handleCommand(msg) {
 			switch (msg.type) {
@@ -34822,10 +34975,9 @@ function App() {
 	return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 		className: "flex flex-col h-screen bg-gray-900 text-white overflow-hidden",
 		children: [
-			/* @__PURE__ */ (0, import_jsx_runtime.jsx)(ModelStatus, {}),
 			/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Chat, {}),
 			/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Input, {}),
-			/* @__PURE__ */ (0, import_jsx_runtime.jsx)(TTSControls, {})
+			/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Toolbar, {})
 		]
 	});
 }

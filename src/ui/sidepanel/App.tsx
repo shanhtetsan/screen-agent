@@ -1,19 +1,19 @@
 import React, { useEffect, useRef } from 'react';
 import { initEngine } from '../../agent/llm';
 import { useStore } from './store';
-import ModelStatus from './components/ModelStatus';
 import Chat from './components/Chat';
 import Input from './components/Input';
-import TTSControls from './components/TTSControls';
+import Toolbar from './components/Toolbar';
 import * as tts from './tts';
 
 export default function App(): React.ReactElement {
   const setModelStatus = useStore((s) => s.setModelStatus);
-  const setModelProgress = useStore((s) => s.setModelProgress);
   const toggleSRMode = useStore((s) => s.toggleSRMode);
   const initialized = useRef(false);
 
   // One-time init: model load + TTS prefs
+  // Note: model progress events are handled by Toolbar (ported from ModelStatus).
+  // App still calls initEngine() so the llm:progress events fire.
   useEffect(() => {
     if (initialized.current) return;
     initialized.current = true;
@@ -21,14 +21,10 @@ export default function App(): React.ReactElement {
     tts.loadPrefs(); // load saved rate/pitch from storage
 
     initEngine()
-      .then(() => {
-        setModelStatus('ready');
-        setModelProgress(1);
-      })
       .catch(() => {
         setModelStatus('error');
       });
-  }, [setModelStatus, setModelProgress]);
+  }, [setModelStatus]);
 
   // Keyboard command listener — receives messages from the background service worker
   // when the user presses a registered keyboard shortcut (Alt+Shift+Q, etc.).
@@ -62,10 +58,9 @@ export default function App(): React.ReactElement {
 
   return (
     <div className="flex flex-col h-screen bg-gray-900 text-white overflow-hidden">
-      <ModelStatus />
       <Chat />
       <Input />
-      <TTSControls />
+      <Toolbar />
     </div>
   );
 }

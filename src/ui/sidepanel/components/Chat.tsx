@@ -1,5 +1,7 @@
 import React, { useEffect, useRef } from 'react';
 import { useStore } from '../store';
+import { useLoop } from '../hooks/useLoop';
+import EmptyState from './EmptyState';
 
 const STATUS_LABEL: Record<string, string> = {
   observing: 'Reading page…',
@@ -11,6 +13,7 @@ export default function Chat(): React.ReactElement {
   const messages = useStore((s) => s.messages);
   const loopStatus = useStore((s) => s.loopStatus);
   const srMode = useStore((s) => s.srMode);
+  const { submit } = useLoop();
   const bottomRef = useRef<HTMLDivElement>(null);
   // Ref to the latest assistant message bubble — focused in SR mode for virtual-cursor handoff
   const latestAssistantRef = useRef<HTMLLIElement | null>(null);
@@ -54,37 +57,36 @@ export default function Chat(): React.ReactElement {
         className="sr-only"
       />
 
-      {messages.length === 0 && (
-        <p className="text-gray-500 text-sm text-center mt-8">
-          Say or type a command to get started.
-        </p>
+      {messages.length === 0 ? (
+        /* Welcome / empty state — disappears after first message */
+        <EmptyState onSubmit={submit} />
+      ) : (
+        <ul role="log" aria-label="Conversation" className="flex flex-col gap-3 list-none p-0 m-0">
+          {messages.map((msg, i) => {
+            const isLatestAssistant =
+              msg.role === 'assistant' && i === messages.length - 1;
+            return (
+              <li
+                key={msg.id}
+                ref={isLatestAssistant ? latestAssistantRef : null}
+                tabIndex={isLatestAssistant && srMode ? -1 : undefined}
+                aria-label={
+                  msg.role === 'user'
+                    ? `You said: ${msg.text}`
+                    : `Screen Agent: ${msg.text}`
+                }
+                className={
+                  msg.role === 'user'
+                    ? 'self-end max-w-[85%] rounded-2xl rounded-br-sm px-3 py-2 bg-blue-700 text-white text-sm'
+                    : 'self-start max-w-[85%] rounded-2xl rounded-bl-sm px-3 py-2 bg-gray-700 text-gray-100 text-sm'
+                }
+              >
+                {msg.text}
+              </li>
+            );
+          })}
+        </ul>
       )}
-
-      <ul role="log" aria-label="Conversation" className="flex flex-col gap-3 list-none p-0 m-0">
-        {messages.map((msg, i) => {
-          const isLatestAssistant =
-            msg.role === 'assistant' && i === messages.length - 1;
-          return (
-            <li
-              key={msg.id}
-              ref={isLatestAssistant ? latestAssistantRef : null}
-              tabIndex={isLatestAssistant && srMode ? -1 : undefined}
-              aria-label={
-                msg.role === 'user'
-                  ? `You said: ${msg.text}`
-                  : `Screen Agent: ${msg.text}`
-              }
-              className={
-                msg.role === 'user'
-                  ? 'self-end max-w-[85%] rounded-2xl rounded-br-sm px-3 py-2 bg-blue-700 text-white text-sm'
-                  : 'self-start max-w-[85%] rounded-2xl rounded-bl-sm px-3 py-2 bg-gray-700 text-gray-100 text-sm'
-              }
-            >
-              {msg.text}
-            </li>
-          );
-        })}
-      </ul>
 
       {statusLabel && (
         <p
