@@ -1,5 +1,6 @@
 import { defineConfig } from 'vite';
 import tailwindcss from '@tailwindcss/vite';
+import react from '@vitejs/plugin-react';
 import fs from 'fs';
 import { resolve } from 'path';
 
@@ -13,15 +14,15 @@ function copyStaticPlugin() {
           fs.copyFileSync(`icons/${f}`, `dist/icons/${f}`)
         );
       }
-      fs.writeFileSync("dist/manifest.json", JSON.stringify(
-        JSON.parse(fs.readFileSync("manifest.json", "utf-8")), null, 2
+      fs.writeFileSync('dist/manifest.json', JSON.stringify(
+        JSON.parse(fs.readFileSync('manifest.json', 'utf-8')), null, 2
       ));
     }
-  }
+  };
 }
 
 export default defineConfig({
-  plugins: [tailwindcss(), copyStaticPlugin()],
+  plugins: [react(), tailwindcss(), copyStaticPlugin()],
   root: '.',
   build: {
     outDir: 'dist',
@@ -32,7 +33,7 @@ export default defineConfig({
     rollupOptions: {
       input: {
         sidepanel:  resolve(__dirname, 'pages/sidepanel.html'),
-        background: resolve(__dirname, 'src/background/background.js'),
+        background: resolve(__dirname, 'src/background/index.ts'),
       },
       output: {
         entryFileNames: '[name].js',

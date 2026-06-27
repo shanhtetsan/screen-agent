@@ -1,0 +1,33 @@
+<!--
+  Search page fixture. Contains the primary search form plus noise elements
+  (nav links, other buttons) to verify the element map finds the right things.
+-->
+<header>
+  <nav aria-label="Main navigation">
+    <a href="/">Home</a>
+    <a href="/products">Products</a>
+    <a href="/about">About</a>
+    <button type="button" id="cart-btn" aria-label="Shopping cart">Cart (0)</button>
+  </nav>
+</header>
+
+<main>
+  <h1>Search our catalog</h1>
+
+  <form id="search-form" role="search" action="/search" method="get">
+    <label for="q" class="sr-only">Search query</label>
+    <input type="search" id="q" name="q" placeholder="Search products..." aria-label="Search">
+    <button type="submit" id="search-btn" aria-label="Submit search">Search</button>
+  </form>
+
+  <section aria-label="Quick links">
+    <h2>Browse categories</h2>
+    <ul>
+      <li><a href="/category/electronics">Electronics</a></li>
+      <li><a href="/category/clothing">Clothing</a></li>
+      <li><a href="/category/books">Books</a></li>
+    </ul>
+  </section>
+
+  <button type="button" id="filter-btn">Filter results</button>
+</main>

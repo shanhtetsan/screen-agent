@@ -10,7 +10,11 @@ const QUESTION_SHAPE = /^\s*(what|where|which|how|why|when|who|whose|is|are|was|
 const INFORMATIONAL_PHRASES = ['tell me', 'let me know', 'any idea', 'do i need', 'is there', 'are there'];
 const DESTRUCTIVE_LABELS = ['cancel', 'close', 'delete', 'back', 'dismiss', 'discard', 'remove', 'sign out', 'log out', 'logout', 'sign-out'];
 
+const ACTION_OVERRIDE =
+  /\b(open|click|tap|press|go to|navigate|activate|enable|disable|toggle|submit|close|delete|search|find|look up|look for|type|enter|fill( in| out)?|write|select|choose|pick|check|uncheck|tick|untick|agree|continue|next|back|previous|confirm|cancel|clear|scroll)\b/i;
+
 function isQuestionShapedUtterance(utterance) {
+  if (ACTION_OVERRIDE.test(utterance)) return false;
   if (QUESTION_SHAPE.test(utterance)) return true;
   const lower = utterance.toLowerCase();
   return INFORMATIONAL_PHRASES.some((phrase) => lower.includes(phrase));
@@ -979,6 +983,7 @@ async function sendQuestion() {
 
   const primary = (pageData.interactiveElements || [])
     .filter(e => e.tier === 'primary')
+    .slice(0, 40)
     .map(e => ({ id: e.id, label: e.text, role: e.role }));
 
   console.log('[Router] sending elements:', primary.map(e => e.label));
@@ -993,7 +998,7 @@ async function sendQuestion() {
   const navMatch = !questionShaped ? question.match(NAV_PATTERNS) : null;
 
   if (navMatch) {
-    const target = navMatch[2].toLowerCase().trim();
+    const target = navMatch[2].toLowerCase().trim().replace(/\s+(section|page|tab|area|panel|menu)\s*$/i, '');
 
     // Search headings first
     const heading = (pageData.headings || []).find(h =>
@@ -1001,9 +1006,39 @@ async function sendQuestion() {
     );
     if (heading) {
       jumpToXPath(heading.xpath);
-      appendMsg('assistant', `Jumping to "${heading.text}"`);
-      if (_ttsEnabled) speak(`Jumping to ${heading.text}`);
+      const navMsg = `Jumping to "${heading.text}"`;
+      appendMsg('assistant', navMsg);
+      if (_ttsEnabled) speak(`Jumping to ${heading.text}`, { interrupt: true });
       else announceToSR(`Jumping to ${heading.text}`);
+
+      const typing = appendTyping();
+      chatHistory.push({ role: 'user', content: question });
+      try {
+        const sectionQ = `What is in the ${heading.text} section?`;
+        const { answer, sourceText, sourceXPath } = await answerQuestion(sectionQ, pageData, []);
+        typing.remove();
+        appendMsg('assistant', answer, sourceText, sourceXPath);
+        chatHistory.push({ role: 'assistant', content: `${navMsg}\n\n${answer}` });
+        if (_ttsEnabled) {
+          _answerRecentlySpoken = true;
+          speak(answer, { interrupt: true });
+          setTimeout(() => { _answerRecentlySpoken = false; }, 8000);
+        } else {
+          _answerRecentlySpoken = true;
+          announceToSR(answer);
+          setTimeout(() => { _answerRecentlySpoken = false; }, 8000);
+        }
+      } catch {
+        typing.remove();
+        chatHistory.push({ role: 'assistant', content: navMsg });
+      }
+      saveTabState(currentTabId, {
+        url: pageData?.url,
+        pageData,
+        chatHistory,
+        outlineLines: _lastOutlineLines,
+        gistLine: _lastGistLine,
+      });
       return;
     }
 
@@ -1063,6 +1098,121 @@ async function sendQuestion() {
       }
     }
     // id hallucinated = fall thru to keyword dispatch
+  }
+
+  if (!questionShaped && routed.tool === 'search_and_submit') {
+    const inputEl = (pageData.interactiveElements || []).find(e => e.id === routed.args.input_id);
+    const inputLabel = inputEl?.text || routed.args.input_id;
+    const query = routed.args.query;
+    const submit_id = routed.args.submit_id;
+
+    chatHistory.push({ role: 'user', content: question });
+
+    const resp = await searchAndSubmitViaContent(routed.args.input_id, query, submit_id);
+
+    if (resp.success) {
+      const msg = `Searching for "${query}".`;
+      appendMsg('assistant', msg);
+      if (_ttsEnabled) speak(msg);
+      else announceToSR(msg);
+      chatHistory.push({ role: 'assistant', content: msg });
+      saveTabState(currentTabId, {
+        url: pageData?.url,
+        pageData,
+        chatHistory,
+        outlineLines: _lastOutlineLines,
+        gistLine: _lastGistLine,
+      });
+      return;
+    }
+
+    if (resp.reason === 'not_found') {
+      const msg = `I couldn't find a search box on this page.`;
+      appendMsg('assistant', msg);
+      if (_ttsEnabled) speak(msg);
+      else announceToSR(msg);
+      chatHistory.push({ role: 'assistant', content: msg });
+      return;
+    }
+
+    if (resp.reason === 'not_a_text_field') {
+      const msg = `I found a search box but couldn't type into it.`;
+      appendMsg('assistant', msg);
+      if (_ttsEnabled) speak(msg);
+      else announceToSR(msg);
+      chatHistory.push({ role: 'assistant', content: msg });
+      return;
+    }
+
+    if (resp.reason === 'value_mismatch') {
+      const actual = resp.finalValue ?? '';
+      const msg = `I typed "${actual}" into the search box but it may have been modified.`;
+      appendMsg('assistant', msg);
+      if (_ttsEnabled) speak(msg);
+      else announceToSR(msg);
+      chatHistory.push({ role: 'assistant', content: msg });
+      return;
+    }
+
+    if (resp.reason === 'no_submit_mechanism') {
+      const msg = `I filled the search box with "${query}" but couldn't submit it. Try pressing Enter.`;
+      appendMsg('assistant', msg);
+      if (_ttsEnabled) speak(msg);
+      else announceToSR(msg);
+      chatHistory.push({ role: 'assistant', content: msg });
+      return;
+    }
+
+    // relay_error / no_response — fall through to answerQuestion
+  }
+
+  if (!questionShaped && routed.tool === 'fill_field') {
+    const element = (pageData.interactiveElements || []).find(e => e.id === routed.args.id);
+    const label = element?.text || routed.args.id;
+    const value = routed.args.value;
+
+    chatHistory.push({ role: 'user', content: question });
+
+    const resp = await fillFieldViaContent(routed.args.id, value);
+
+    if (resp.success) {
+      const msg = `Filled "${label}" with "${value}".`;
+      appendMsg('assistant', msg);
+      if (_ttsEnabled) speak(msg);
+      else announceToSR(msg);
+      chatHistory.push({ role: 'assistant', content: msg });
+      saveTabState(currentTabId, {
+        url: pageData?.url,
+        pageData,
+        chatHistory,
+        outlineLines: _lastOutlineLines,
+        gistLine: _lastGistLine,
+      });
+      return;
+    }
+
+    if (resp.reason === 'not_a_text_field') {
+      const msg = `That element is not a text field and cannot be filled.`;
+      appendMsg('assistant', msg);
+      if (_ttsEnabled) speak(msg);
+      else announceToSR(msg);
+      chatHistory.push({ role: 'assistant', content: msg });
+      return;
+    }
+
+    if (resp.reason === 'value_mismatch') {
+      const actual = resp.finalValue ?? '';
+      const msg = actual
+        ? `The field accepted "${actual}" — it may have been truncated or reformatted.`
+        : `The field did not accept the value. It may have a format restriction.`;
+      appendMsg('assistant', msg);
+      if (_ttsEnabled) speak(msg);
+      else announceToSR(msg);
+      chatHistory.push({ role: 'assistant', content: msg });
+      return;
+    }
+
+    // not_found / relay_error / no_response — fall through to answerQuestion
   }
 
   // describe_page → falls through to answerQuestion below
@@ -1597,6 +1747,42 @@ function activateElementViaContent(id, text, reason = 'ui', utterance = null) {
     }
   );
   return true;
+}
+
+function fillFieldViaContent(id, value) {
+  return new Promise((resolve) => {
+    console.log('[Screen Agent] FILL_FIELD request', { id, value });
+    chrome.runtime.sendMessage(
+      { target: 'content', type: 'FILL_FIELD', id, value },
+      (resp) => {
+        if (chrome.runtime.lastError) {
+          console.warn('[Screen Agent] FILL_FIELD relay error:', chrome.runtime.lastError.message);
+          resolve({ success: false, reason: 'relay_error' });
+          return;
+        }
+        console.log('[Screen Agent] FILL_FIELD result', resp);
+        resolve(resp ?? { success: false, reason: 'no_response' });
+      }
+    );
+  });
+}
+
+function searchAndSubmitViaContent(input_id, query, submit_id) {
+  return new Promise((resolve) => {
+    console.log('[Screen Agent] SEARCH_AND_SUBMIT request', { input_id, query, submit_id });
+    chrome.runtime.sendMessage(
+      { target: 'content', type: 'SEARCH_AND_SUBMIT', input_id, query, submit_id },
+      (resp) => {
+        if (chrome.runtime.lastError) {
+          console.warn('[Screen Agent] SEARCH_AND_SUBMIT relay error:', chrome.runtime.lastError.message);
+          resolve({ success: false, reason: 'relay_error' });
+          return;
+        }
+        console.log('[Screen Agent] SEARCH_AND_SUBMIT result', resp);
+        resolve(resp ?? { success: false, reason: 'no_response' });
+      }
+    );
+  });
 }
 
 async function extractFromPage() {

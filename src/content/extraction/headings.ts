@@ -1,0 +1,102 @@
+import type { Heading } from '../../shared/types';
+import { isInsideChrome, getContentRoot } from './domTree';
+
+export function getXPath(el: Element): string {
+  const parts: string[] = [];
+  let current: Element | null = el;
+  while (current && current.tagName.toLowerCase() !== 'body') {
+    parts.unshift(current.tagName.toLowerCase());
+    current = current.parentElement;
+  }
+  return parts.join('/');
+}
+
+export function normalizeText(text: string): string {
+  return text.trim().replace(/\s+/g, ' ').slice(0, 200);
+}
+
+export function getCleanText(el: Element): string {
+  const clone = el.cloneNode(true) as Element;
+  clone.querySelectorAll('.mw-editsection').forEach(n => n.remove());
+  return normalizeText((clone as HTMLElement).innerText || clone.textContent || '');
+}
+
+// ── Visibility filter ─────────────────────────────────────────────────────────
+// A heading that a sighted user cannot see is not a navigation target for BLV users
+// either — we don't want voice-navigation matching hidden ARIA pseudo-headings.
+
+export function isHeadingVisible(el: Element): boolean {
+  // aria-hidden on element or any ancestor: hidden from assistive technology
+  if (el.closest('[aria-hidden="true"]') !== null) return false;
+
+  // Common CSS "visually hidden" class patterns (sr-only, screen-reader-text, etc.)
+  if (
+    el.closest(
+      '.sr-only, .visually-hidden, .screen-reader-only, ' +
+      '.screen-reader-text, .a11y-hidden, .offscreen, .wp-reader-text',
+    ) !== null
+  ) {
+    return false;
+  }
+
+  // Computed display/visibility (reliable in real Chrome; jsdom handles inline styles)
+  const style = getComputedStyle(el as HTMLElement);
+  if (style.display === 'none' || style.visibility === 'hidden') return false;
+
+  // Reject bare keyboard-shortcut annotations used as pseudo-headings on some platforms.
+  // Real headings never consist solely of "[ctrl-option-h]"-style bracket text.
+  const rawText = (el.textContent ?? '').trim();
+  if (/^\[[^\]]{1,40}\]$/.test(rawText)) return false;
+
+  return true;
+}
+
+let headingCacheRoot: Element | null = null;
+let headingCacheUrl: string = '';
+let headingCacheValue: Heading[] = [];
+
+export function extractHeadings(): Heading[] {
+  const root = getContentRoot();
+  const url = location.href;
+  if (root === headingCacheRoot && url === headingCacheUrl) {
+    return headingCacheValue;
+  }
+
+  const headings: Heading[] = [];
+  const seen = new Set<Element>();
+  const candidates: Element[] = [];
+
+  // Path 1 (general web): bare h1-h6 inside the content root.
+  for (const el of Array.from(root.querySelectorAll('h1,h2,h3,h4,h5,h6'))) {
+    if (!seen.has(el)) { seen.add(el); candidates.push(el); }
+  }
+  // Path 2 (modern MediaWiki): headings wrapped in <div class="mw-heading">,
+  // which can sit just outside the parser-output root. Document-scoped so we
+  // catch them regardless of where getContentRoot landed. Universal: this is a
+  // structural pattern, not per-article logic.
+  for (const el of Array.from(
+    document.querySelectorAll(
+      '.mw-heading h1,.mw-heading h2,.mw-heading h3,.mw-heading h4,.mw-heading h5,.mw-heading h6'
+    )
+  )) {
+    if (!seen.has(el)) { seen.add(el); candidates.push(el); }
+  }
+
+  for (const el of candidates) {
+    if (isInsideChrome(el)) continue;
+    if (!isHeadingVisible(el)) continue;
+    const text = getCleanText(el);
+    if (!text) continue;
+    headings.push({
+      level: parseInt(el.tagName[1], 10),
+      text,
+      xpath: getXPath(el),
+      ...(el.id ? { elementId: el.id } : {}),
+    });
+  }
+
+  headingCacheRoot = root;
+  headingCacheUrl = url;
+  headingCacheValue = headings;
+  return headings;
+}

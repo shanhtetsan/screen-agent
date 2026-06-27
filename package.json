@@ -6,20 +6,34 @@
   "scripts": {
     "build": "vite build && vite build --config vite.content.config.js",
     "dev": "vite build --watch && vite build --config vite.content.config.js --watch",
+    "test": "vitest run",
+    "test:watch": "vitest",
     "test:e2e": "playwright test --config=e2e/playwright.config.ts",
     "test:e2e:auth": "playwright test --config=e2e/playwright.config.ts e2e/auth/setup.spec.ts --headed",
     "test:e2e:report": "open test-results/extraction-report.html"
   },
   "dependencies": {
-    "@mlc-ai/web-llm": "^0.2.78"
+    "@mlc-ai/web-llm": "^0.2.78",
+    "react": "^19.2.7",
+    "react-dom": "^19.2.7",
+    "zod": "^4.4.3",
+    "zustand": "^5.0.14"
   },
   "devDependencies": {
     "@playwright/test": "^1.59.1",
     "@tailwindcss/vite": "^4.2.1",
+    "@types/chrome": "^0.2.0",
     "@types/node": "^25.5.2",
+    "@types/react": "^19.2.17",
+    "@types/react-dom": "^19.2.3",
+    "@vitejs/plugin-react": "^6.0.3",
+    "@vitest/ui": "^4.1.9",
+    "jsdom": "^29.1.1",
     "sharp": "^0.34.5",
     "tailwindcss": "^4.2.1",
     "tsx": "^4.21.0",
-    "vite": "^8.0.6"
+    "typescript": "^6.0.3",
+    "vite": "^8.0.6",
+    "vitest": "^4.1.9"
   }
 }

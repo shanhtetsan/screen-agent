@@ -1,0 +1,72 @@
+<!--
+  nested-wrappers.html — Replicates the YouTube cursor:pointer wrapper noise pattern.
+
+  In a live browser every wrapper div/span acquires cursor:pointer (CSS inheritance)
+  and is detected by isInteractiveElement's cursor path, flooding the 40-element cap
+  with unlabeled structural containers. deduplicateElements + filterNoise + rankAndCap
+  collapses each nest to its single best representative.
+
+  NOTE ON JSDOM TESTING
+  jsdom cannot compute CSS so cursor:pointer is never seen. In jsdom only tag-based
+  elements (<button>, <input>, <a>, etc.) are detected as interactive. To test the
+  dedup/filter/rank LOGIC against this pattern, the tests below construct element
+  arrays manually (bypassing isInteractiveElement) and pass them directly to the
+  exported functions. The fixture provides the DOM structure for those arrays.
+-->
+<html lang="en">
+<head><meta charset="UTF-8"><title>Nested Wrappers Test Fixture</title></head>
+<body>
+
+<!-- ── Pattern A: YouTube-like search bar ──────────────────────────────────────
+     3 nested cursor:pointer wrapper divs around a labeled input + labeled button.
+     In a real browser: 5 interactive elements found (3 wrappers + input + button).
+     After dedup: input + button only (wrappers dominated by their labeled children).
+     In jsdom: only input + button detected (divs not in INTERACTIVE_TAGS). -->
+<div id="yt-search-wrapper">
+  <div id="yt-search-inner">
+    <div id="yt-search-form-wrapper">
+      <input id="search-input" type="search" aria-label="Search" name="search"
+             placeholder="Search">
+      <button id="search-btn" aria-label="Search button" type="submit">Search</button>
+    </div>
+  </div>
+</div>
+
+<!-- ── Pattern B: labeled button with unlabeled icon children ──────────────────
+     The button has aria-label; its <span> children are decorative and have no label.
+     In a real browser: 3 interactive elements (button + 2 spans via cursor:pointer).
+     After dedup: button only (spans dominated by labeled ancestor button).
+     In jsdom: only button detected (spans not in INTERACTIVE_TAGS). -->
+<button id="create-btn" aria-label="Create new item" type="button">
+  <span id="icon-plus">+</span>
+  <span id="icon-text">Create</span>
+</button>
+
+<!-- ── Pattern C: standard form controls (all should survive) ──────────────────
+     These are the controls a screen reader user needs. None should be removed. -->
+<form id="signup-form" role="form">
+  <input id="email-input" type="email" aria-label="Email address">
+  <input id="pw-input"    type="password" aria-label="Password">
+  <select id="role-select" aria-label="Account type">
+    <option value="personal">Personal</option>
+    <option value="business">Business</option>
+  </select>
+  <button id="submit-btn" type="submit">Create account</button>
+</form>
+
+<!-- ── Pattern D: labeled anchor links (should survive) ───────────────────────
+     Plain navigation links with visible text. -->
+<nav>
+  <a id="home-link"  href="/home">Home</a>
+  <a id="about-link" href="/about">About</a>
+</nav>
+
+<!-- ── Pattern E: unlabeled generic wrappers with no interactive children ──────
+     These are leaf interactive elements (deepest node). They survive filterNoise
+     because they have no children in the interactive set. Ranking gives them the
+     lowest priority so they drop first if we hit the 40-element cap. -->
+<div id="standalone-wrapper-1" role="button" aria-label="Toggle menu"></div>
+<div id="standalone-wrapper-2"></div><!-- no label, no role, no children → survives dedup/filter, lowest rank -->
+
+</body>
+</html>

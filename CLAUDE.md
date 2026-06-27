@@ -1,428 +1,594 @@
-# Screen Agent — Developer Reference
-
-Screen Agent is a Chrome extension (Manifest V3) providing local, voice-first
-conversational web navigation for blind and low-vision (BLV) users. The LLM
-(Llama-3.2) runs entirely in-browser via WebGPU using `@mlc-ai/web-llm`. No
-data leaves the device.
+# Screen Agent — Architecture Specification
+# This file is the source of truth for every engineering decision in this codebase.
+# Read it fully before touching any file.
 
 ---
 
-## 1. Project Overview
+## What This Is
 
-| Property        | Value                                            |
-|-----------------|--------------------------------------------------|
-| Extension type  | Chrome MV3                                       |
-| Primary UI      | Side panel (opens on toolbar click)              |
-| LLM runtime     | `@mlc-ai/web-llm` (WebGPU, in-browser)           |
-| TTS             | Chrome TTS API (`chrome.tts`)                    |
-| ASR             | Web Speech API (`webkitSpeechRecognition`)        |
-| Build tool      | Vite 5 + Tailwind v4                             |
-| Minification    | Disabled (`minify: false` in `vite.config.js`)   |
+Screen Agent is a Chrome MV3 extension that makes any webpage accessible to blind and
+low-vision (BLV) users through voice and natural language. It runs entirely on-device
+using WebLLM (no cloud API, no data sent externally). This privacy guarantee is the
+core differentiator — BLV users filling medical forms, financial accounts, or benefits
+applications never have their data transmitted anywhere.
 
----
-
-## 2. Architecture
-
-### Folder Structure
-
-```
-screen-agent/
-├── icons/                        16 / 32 / 48 / 128 px toolbar icons
-├── pages/
-│   └── sidepanel.html            Full side panel shell — setup flow + normal panel
-│                                   (setup flow is inline; no separate first-run.html)
-├── src/
-│   ├── agent/
-│   │   └── llm.js                WebLLM wrapper; heuristic fallback
-│   ├── background/
-│   │   ├── background.js         Service worker: toolbar click → open side panel,
-│   │   │                           extraction cache, SPA navigation tracking,
-│   │   │                           three-tier CONTENT_MUTATED handler,
-│   │   │                           message relay, FETCH_PREVIEW handler,
-│   │   │                           re-inject content script on extension update
-│   │   └── tabs.js               Tab state CRUD helpers (getTabState / setTabState /
-│   │                               clearTabState); imported but tab events are
-│   │                               handled directly in background.js
-│   ├── core/
-│   │   ├── content.js            Injected page extractor. Full shadow DOM traversal
-│   │   │                           via walkAll() + pierceShadowDOM(). Extracts
-│   │   │                           headings, landmarks, links (light + shadow),
-│   │   │                           interactive elements, forms, contact info,
-│   │   │                           info cards, key action links, menu links.
-│   │   │                           Site-profile-aware (Brightspace / GitHub /
-│   │   │                           Wikipedia / e-commerce / generic).
-│   │   ├── asr.js                Web Speech API wrapper (init / startListening /
-│   │   │                           stopListening / isActive)
-│   │   └── tts.js                Chrome TTS wrapper (speak / announce / pause /
-│   │                               resume / stop / setRate / setPitch / loadPrefs /
-│   │                               savePrefs / isSpeaking / isPaused)
-│   ├── ui/
-│   │   └── sidepanel.js          Side panel controller. Inline setup flow,
-│   │                               per-tab state persistence, TAB_SWITCHED handler,
-│   │                               SR mode (safeAnnounce / announceToSR),
-│   │                               stale banner, link preview keyboard flow.
-│   └── styles/style.css          Tailwind v4 dark theme
-├── manifest.json
-├── package.json                  npm scripts: build, dev, test:e2e
-├── vite.config.js                Multi-entry Vite build (sidepanel + background);
-│                                   copies icons + manifest to dist/
-└── vite.content.config.js        Separate IIFE build for content.js
-```
-
-### What Each File Does
-
-| File | Responsibility |
-|------|----------------|
-| `background.js` | Service worker. Opens side panel on toolbar click. Maintains `extractionCache` (tabId → `{url, pageData, timestamp}`) and `spaNavigating` map (tabId → timestamp). Calls `analyzeTab()` on page load, SPA nav, tab activation. On Brightspace SPA navs fires a second `analyzeTab('spa_settled')` after 2 s. Three-tier `CONTENT_MUTATED` handler (see §4). Relays `target:'content'` messages to the active tab. Handles `FETCH_PREVIEW` via a hidden tab. Re-injects `content.js` into all open tabs on extension install or update. |
-| `tabs.js` | Exports `initTabListeners`, `getTabState`, `setTabState`, `clearTabState`. Per-tab state stored in `chrome.storage.session` under `tab_{tabId}`. `initTabListeners` is not called by `background.js`; per-tab session state is read and written by `sidepanel.js` directly. |
-| `content.js` | Injected into every page (IIFE, guards re-injection with `window.__screenAgentInjected`). Site profile detection (`getSiteProfile`). Shadow DOM traversal via `walkAll()` (generator) and `pierceShadowDOM()` (recursive collector). Extracts full `pageData` object. MutationObserver sends `CONTENT_MUTATED` (debounced 1.5 s, min interval 5 s). Injects `#screen-agent-live` live region into page body. Handles `EXTRACT_PAGE`, `SCROLL_TO_XPATH`, `ACTIVATE_ELEMENT`, `WRITE_LIVE_REGION`, `ACTIVATE_VOICE`, `PING`. |
-| `llm.js` | Wraps `@mlc-ai/web-llm`. Exports `initEngine`, `generateOutline`, `answerQuestion`, `generateLinkPreview`, `getEngineStatus`. Falls back to keyword heuristics when `engineStatus === 'unavailable'`. |
-| `tts.js` | Thin wrapper over `chrome.tts`. Exports `speak`, `announce`, `stop`, `pause`, `resume`, `setRate`, `setPitch`, `setEnabled`, `isSpeaking`, `isPaused`, `loadPrefs`, `savePrefs`. |
-| `asr.js` | Wrapper over `webkitSpeechRecognition`. Requests mic permission via `getUserMedia` before starting. Single-shot (`continuous: false`), English (`en-US`), interim results enabled. |
-| `sidepanel.js` | Primary UI controller. Inline 5-step setup flow (welcome → mic → rate → system check → ready) that writes `setupComplete` to storage. Normal panel: Page Map tab (gist summary, outline, key actions, forms, contact, interactive elements, content links, landmarks) and Q&A tab (voice + text chat). SR mode (`_ttsEnabled` flag, `safeAnnounce`, `announceToSR`, focus management on answer bubbles). Per-tab state persisted to `chrome.storage.session`. |
-
-### Component Communication
-
-```
-Toolbar click
-    │
-    ▼
-background.js ──chrome.sidePanel.open()──► sidepanel.html / sidepanel.js
-    │
-    │  Relay: msg.target === 'content'
-    │  chrome.tabs.sendMessage(activeTab, msg)
-    ▼
-content.js  (injected in active tab)
-    └─ EXTRACT_PAGE       → returns pageData
-       SCROLL_TO_XPATH    → scrolls + highlights element
-       ACTIVATE_ELEMENT   → navigates to or clicks element by data-screen-agent-id
-       WRITE_LIVE_REGION  → updates #screen-agent-live on the page
-       PING               → returns { ok: true }
-
-content.js ──CONTENT_MUTATED──► background.js ──(tier logic)──► sidepanel.js
-                                                                  PAGE_UPDATED (silent re-analyse)
-                                                               or PAGE_STALE (show banner)
-
-background.js ──PAGE_UPDATED { reason }──► sidepanel.js
-background.js ──TAB_SWITCHED { tabId }──► sidepanel.js
-
-sidepanel.js ──REQUEST_CURRENT_PAGE──► background.js ──analyzeTab──► content.js
-sidepanel.js ──FETCH_PREVIEW { url }──► background.js
-    (background creates hidden tab, injects content.js, returns pageData, removes tab)
-
-Alt+Shift+Q ──ACTIVATE_VOICE──► background.js ──► sidepanel.js ──► btnVoice.click()
-content.js  ──ACTIVATE_VOICE──► background.js ──► sidepanel.js
-```
-
-**Message types:**
-
-| Message | Direction | Handler |
-|---------|-----------|---------|
-| `EXTRACT_PAGE` | sidepanel → background → content | Returns full `pageData` |
-| `SCROLL_TO_XPATH` | sidepanel → background → content | Scrolls to and briefly highlights element |
-| `ACTIVATE_ELEMENT` | sidepanel → background → content | Navigates (href) or clicks element by `data-screen-agent-id`; fallback to text match |
-| `WRITE_LIVE_REGION` | sidepanel → background → content | Writes text into `#screen-agent-live` on the page |
-| `PING` | sidepanel → background → content | Checks whether content script is alive |
-| `ACTIVATE_VOICE` | keyboard shortcut or content → background → sidepanel | Triggers mic button click in side panel |
-| `FETCH_PREVIEW` | sidepanel → background | Background opens hidden tab, extracts, returns `pageData` |
-| `REQUEST_CURRENT_PAGE` | sidepanel → background | Triggers `analyzeTab('panel_opened')`, returns `pageData` |
-| `CONTENT_MUTATED` | content → background | MutationObserver fired; background applies tier logic |
-| `PAGE_UPDATED` | background → sidepanel | Analysis result; `reason: 'content_updated'` triggers silent replace |
-| `PAGE_STALE` | background → sidepanel | Tier-3 mutation — show stale banner |
-| `ANALYSIS_FAILED` | background → sidepanel | Extraction failed; show error message |
-| `TAB_SWITCHED` | background → sidepanel | Carries `tabId`; sidepanel restores or clears tab state |
+Two modes:
+1. ACTION MODE — user says "fill my email", "click submit", "search for X" → agent acts
+2. READING MODE — user asks "what's on this page", "go to the history section" → agent answers
 
 ---
 
-## 3. Key Commands
+## Architecture: ReAct Loop
 
-```bash
-# Install dependencies
-npm install
-
-# Production build → dist/
-npm run build
-
-# Watch mode (rebuild on save)
-npm run dev
-```
-
-**Loading in Chrome:**
-1. Go to `chrome://extensions`
-2. Enable **Developer mode**
-3. Click **Load unpacked** → select the `dist/` folder
-
-**Build outputs:**
+Adapted from page-agent/browser-use pattern, constrained for 4096-token on-device model.
 
 ```
-dist/
-├── sidepanel.js          main UI bundle (from vite.config.js entry)
-├── background.js         service worker bundle
-├── content.js            IIFE content script (from vite.content.config.js)
-├── chunks/               shared chunk files
-├── assets/               CSS bundle
-├── manifest.json         (copied from root)
-└── icons/                (copied from root)
+while task not done:
+  DOM snapshot → fresh indexed element map
+  assemble prompt (system + task + page + last 2 history steps)
+  LLM call → one structured action
+  execute action
+  append result to history
+  if action == done or answer_question: break
 ```
 
-`content.js` is built by a separate Vite config (`vite.content.config.js`,
-format `'iife'`, `inlineDynamicImports: true`) so it can be injected into
-arbitrary tabs via `chrome.scripting.executeScript`.
+**Why this replaces the old routing architecture:**
+The old design tried to classify intent (question vs action vs navigation) in a single
+LLM call, then execute the right tool in one shot. This required ACTION_OVERRIDE regexes,
+QUESTION_SHAPE detection, routeManual, routeNative, and isQuestionShapedUtterance — all
+of which broke on edge cases and required constant patching.
+
+The ReAct loop eliminates all of that. The LLM never classifies intent. It sees the
+current page and history, picks ONE concrete next action, executes it, then sees the
+result. "Search for wireless headphones" naturally becomes:
+- Step 1: input_text into search box
+- Step 2: click search button
+No routing needed. The loop handles compound tasks automatically.
 
 ---
 
-## 4. Important Patterns
+## Token Budget (must stay under 4096 per step)
 
-### Message Passing
+| Component                        | Tokens  |
+|----------------------------------|---------|
+| System prompt (static)           | ~400    |
+| Current task                     | ~20     |
+| Tool schema (6 tools)            | ~300    |
+| Page elements (40 cap)           | ~880    |
+| History (last 2 steps)           | ~400    |
+| Current utterance                | ~20     |
+| Safety margin                    | ~576    |
+| **Total**                        | **~2600** |
 
-All messages from sidepanel targeting a page's content script must be routed
-through `background.js`. Set `target: 'content'` on the message —
-`background.js` forwards it to the active tab via `chrome.tabs.sendMessage`.
+Comfortable under 4096. Never remove the 40-element cap. Never increase history depth
+beyond last 3 steps. If a future change pushes estimated tokens above 3500, flag it.
 
-```js
-// sidepanel.js
-chrome.runtime.sendMessage(
-  { target: 'content', type: 'EXTRACT_PAGE' },
-  (response) => { /* response.data = pageData */ }
-);
+---
+
+## Folder Structure
+
+```
+src/
+  background/
+    index.ts              — MV3 service worker, message relay only
+                            Receives messages from sidepanel, forwards to content
+                            No business logic here
+
+  content/
+    index.ts              — Entry point, message listener, dispatches to handlers
+    extraction/
+      elements.ts         — DOM element extraction → IndexedElementMap
+      headings.ts         — Content heading extraction (scoped, no nav/sidebar)
+      segments.ts         — Text segment extraction with parentHeading association
+      domTree.ts          — Adapted from page-agent: cursor-based interactivity,
+                            in-memory Map<number, Element>, isTopElement check
+    actions/
+      click.ts            — Full mouse event sequence (mouseenter→mouseover→
+                            mousedown→focus→mouseup→click)
+      fill.ts             — click-before-fill, native value setter, input+change
+                            dispatch. Handles input, textarea, contenteditable.
+      scroll.ts           — scrollIntoView, page scroll, container scroll
+      search.ts           — fill + auto-submit (form.requestSubmit or Enter key)
+    resolver.ts           — getElementByIndex(map, index): HTMLElement
+                            Single source of truth for index→element resolution
+                            Throws explicitly, never returns null silently
+
+  agent/
+    loop.ts               — ReAct loop: observe→think→act→repeat
+                            Manages step count, history, abort signal
+                            Calls extraction/elements fresh every step
+    tools.ts              — Tool definitions (TypeScript, Zod schemas)
+                            6 tools: click, input_text, search, scroll,
+                            answer_question, done
+    llm.ts                — WebLLM engine init, model loading, chat completions
+                            Model: Qwen2.5-1.5B-Instruct (better instruction following)
+                            Context window: 4096 (hard limit, WASM compiled)
+    prompts.ts            — System prompt, user prompt assembly
+                            No manual XML function format
+                            Uses native tool calling (Qwen supports it)
+    qa.ts                 — answer_question implementation
+                            Heading-scoped segment retrieval
+                            Honest degradation when section has no readable content
+
+  ui/
+    sidepanel/
+      App.tsx             — Root React component
+      components/
+        Chat.tsx          — Message history, voice feedback
+        Input.tsx         — Voice + text input, mic button
+        PageMap.tsx       — Section headings, jump navigation
+        ModelStatus.tsx   — Loading indicator, model name badge
+      hooks/
+        useLoop.ts        — Manages agent loop lifecycle
+        usePage.ts        — pageData state (headings, segments)
+        useVoice.ts       — webkitSpeechRecognition wrapper
+        useAnnounce.ts    — Screen reader announcements (aria-live)
+      store/
+        index.ts          — Zustand store
+                            chat history, page state, loop status, model status
+
+  shared/
+    types.ts              — All shared TypeScript interfaces
+                            IndexedElement, PageData, AgentStep, ToolResult
+                            Never use `any` in shared types
+    constants.ts          — MAX_ELEMENTS = 40, MAX_HISTORY_STEPS = 3,
+                            SETTLE_DELAY_MS = 300, MODEL_ID string
+    messages.ts           — Chrome message type constants
+                            EXTRACT_PAGE, EXECUTE_ACTION, GET_STATE
 ```
 
-`FETCH_PREVIEW` and `REQUEST_CURRENT_PAGE` are handled directly in
-`background.js`, not forwarded to the content script as-is.
+---
 
-### TTS: `speak` vs `announce` vs `safeAnnounce` vs `announceToSR`
+## DOM Extraction (elements.ts + domTree.ts)
 
-| | `speak(text, opts)` | `announce(message, priority)` | `safeAnnounce(msg, priority)` | `announceToSR(text)` |
-|---|---|---|---|---|
-| **Defined in** | `tts.js` | `tts.js` | `sidepanel.js` | `sidepanel.js` |
-| **Use for** | Page content narration, chat answers | System status alerts | Status alerts respecting SR mode | SR-mode answer/gist delivery |
-| **In SR mode** | Silenced by `_ttsEnabled` check at call site | Always speaks (bypasses SR guard — used for mode-change confirmations) | Returns immediately (`_ttsEnabled === false`) | Writes to `#sa-panel-live` live region |
-| **Respects pause** | Yes | No — always preempts | Delegates to `announce` | N/A (DOM write) |
-| **`_answerRecentlySpoken` guard** | Not checked | Not checked | Returns immediately if guard is set | Not checked |
+Adapted from page-agent's dom_tree/index.js (MIT licensed, browser-use derived).
 
-```js
-// Page content / answer
-if (_ttsEnabled) speak(answer, { interrupt: true });
-else             announceToSR(answer);
+### Element Indexing
+- Simple incrementing counter, NOT UUIDs stamped on DOM attributes
+- `const elementMap = new Map<number, Element>()`
+- Rebuilt completely fresh every step (no stale IDs on SPAs)
+- `nodeData.ref = node` stores direct DOM reference alongside index
+- Resolution: `elementMap.get(index)` → direct Element, no querySelector needed
 
-// System status (suppressed in SR mode, suppressed if answer just spoken)
-safeAnnounce('Page map ready.', 'assertive');
+### Interactivity Detection (priority order)
+1. `cursor: pointer` via getComputedStyle — catches custom components, divs with
+   click handlers, framework elements. This one check covers ~90% of interactive elements.
+2. Tag membership: a, button, input (ALL types), select, textarea, details, summary
+3. ARIA role: button, link, menuitem, tab, checkbox, radio, textbox, searchbox, combobox
+4. `contenteditable` attribute
+5. `onclick` attribute or property
+6. Scrollable element detection
 
-// Mode change confirmation — always heard
-announce('Screen reader mode on. Screen Agent voice disabled.', 'assertive');
+### Visibility and Occlusion
+- `isElementVisible`: offsetWidth > 0 && offsetHeight > 0 && not hidden/display:none
+- `isTopElement`: document.elementFromPoint at center and corners — if element is
+  covered by a modal or overlay, it does NOT get indexed. Prevents silent no-ops on
+  disabled/covered buttons.
+- Viewport check: only elements within viewport + 100px expansion get indexed
+  (except for headings which use a wider scan)
+
+### What gets indexed
+- Interactive elements (per above) → go into IndexedElementMap
+- Headings (h1-h6, content-scoped only) → go into PageData.headings separately
+- Text segments with parentHeading → go into PageData.segments separately
+- Nav/sidebar/footer headings are EXCLUDED via isInsideChrome() filter
+
+### isInsideChrome filter (for headings)
+Excludes any heading whose closest ancestor matches:
+`nav, [role="navigation"], aside, [role="complementary"], footer,
+[role="contentinfo"], #toc, .navbox, .navtable, .sidebar, .mw-portlet`
+
+---
+
+## Action Execution
+
+### click.ts
+Full realistic mouse event sequence — matches what a real user does:
+```typescript
+element.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true }))
+element.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }))
+element.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))
+element.focus()
+element.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }))
+element.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+await waitFor(200) // let framework process
+```
+Never use bare `el.click()` — some React/Vue components listen to mousedown/mouseenter
+and won't respond to a synthetic click alone.
+
+### fill.ts
+Click-before-fill sequence (page-agent pattern):
+```typescript
+await click(element)           // initialize framework input state first
+nativeSetter.call(el, value)   // bypass React's overridden descriptor
+el.dispatchEvent(new Event('input', { bubbles: true }))
+el.dispatchEvent(new Event('change', { bubbles: true }))
+```
+Why click first: React/Vue initialize input internal state on focus/click. Setting
+value before the framework initializes causes some frameworks to silently discard it.
+
+Native setter pattern (required for React controlled inputs):
+```typescript
+const nativeSetter = Object.getOwnPropertyDescriptor(
+  HTMLInputElement.prototype, 'value'
+).set
+nativeSetter.call(element, value)
 ```
 
-**`_answerRecentlySpoken`** is set for 8 seconds after any answer is
-spoken/announced. It prevents `safeAnnounce` from overwriting the live region
-with the gist while the screen reader is still reading the answer.
+### search.ts
+Two-step deterministic sequence, NO second LLM call:
+1. fill the search input (using fill.ts)
+2. Auto-detect submit mechanism:
+   a. If form parent exists: `form.requestSubmit()` (preferred, triggers validation)
+   b. Fallback: KeyboardEvent Enter on the input
+```typescript
+await fill(inputElement, query)
+const form = inputElement.closest('form')
+if (form) {
+  form.requestSubmit ? form.requestSubmit() : form.submit()
+} else {
+  inputElement.dispatchEvent(new KeyboardEvent('keydown',
+    { key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true }))
+}
+```
 
-### Three-Tier CONTENT_MUTATED Handler (`background.js`)
+### Honest result reporting
+Every action returns `{ success: boolean, message: string }`.
+- Success message: grounded in actual post-action DOM state
+  (re-read el.value after fill, check el.disabled before click)
+- Failure message: specific reason, never claim success if action had no effect
+- NEVER: "Activated X" when button was disabled
+- NEVER: "Filled X" when el.value doesn't match after the write
 
-When `content.js` fires `CONTENT_MUTATED` (debounced 1.5 s, min interval 5 s):
+---
 
-| Tier | Condition | Action |
-|------|-----------|--------|
-| 0 | Within 5 s of `onHistoryStateUpdated` | Suppress — SPA navigation still settling |
-| 1 | Within 2 s of last analysis timestamp | Suppress — page still evaluating JS bundles / web-component constructors |
-| 2 | 2–30 s after last analysis | Silent re-extract (`analyzeTab('content_updated')`) — async components finished rendering. `PAGE_UPDATED { reason: 'content_updated' }` forces a silent panel replace via `handlePageUpdated({ forceReplace: true })`. |
-| 3 | > 30 s after last analysis | `PAGE_STALE` → show stale banner |
+## Agent Loop (loop.ts)
 
-### Brightspace SPA Navigation (`background.js`)
+```typescript
+async function runLoop(task: string, pageData: PageData): Promise<void> {
+  const history: AgentStep[] = []
+  let step = 0
+  const MAX_STEPS = 10 // enough for compound tasks, not unbounded
 
-`onHistoryStateUpdated` fires on every Brightspace pushState:
-1. Sets `spaNavigating` timestamp (suppresses CONTENT_MUTATED tier 0).
-2. Clears extraction cache, calls `analyzeTab('spa_navigation')` immediately.
-3. If URL matches `/brightspace|\/d2l\//i`: schedules a second
-   `analyzeTab('spa_settled')` at 2 s. The second pass catches async components
-   (e.g. `d2l-my-courses`) that hydrate their shadow DOM after the first pass.
-   The timestamp guard self-cancels the second pass if the user navigates again.
+  while (step < MAX_STEPS) {
+    // 1. Fresh DOM snapshot every step
+    const elementMap = await extractElements()
 
-### SR Mode (`sidepanel.js`)
+    // 2. Assemble lean prompt
+    const prompt = assemblePrompt({
+      task,
+      elements: elementMap,           // capped at 40
+      history: history.slice(-3),     // last 3 steps only
+      pageData,                       // headings + segments (static per page load)
+    })
 
-SR mode is a companion mode for users already running JAWS, NVDA, or VoiceOver.
-It silences Screen Agent's Chrome TTS voice so the screen reader's native engine
-handles all narration without double-speech.
+    // 3. Single LLM call → one structured action
+    const action = await llm.invoke(prompt)
 
-- **Toggle**: `#btn-sr-mode` button. Persisted as `srMode: !_ttsEnabled` in
-  `chrome.storage.local`.
-- **When SR mode is on**:
-  - `_ttsEnabled = false`
-  - `#panel-content` gets `inert=""` so keyboard focus cannot land inside it
-    (screen reader users navigate the panel's focusable content via their
-    reading cursor, not Tab)
-  - `safeAnnounce()` returns immediately
-  - `speak()` is never called; `announceToSR(text)` writes to `#sa-panel-live`
-    (`role="status"`, `aria-live="assertive"`, `aria-atomic="true"`)
-  - `appendMsg()` moves focus to the answer bubble (`tabindex="-1"`, focus after
-    100 ms) so JAWS/NVDA/VoiceOver announces it via their reading engine
-- **The two mode-change confirmations** call `announce()` directly (not
-  `safeAnnounce`) so the user always hears that the mode changed regardless of
-  which state they're transitioning to.
+    // 4. Execute
+    const result = await executeAction(action, elementMap)
 
-### Shadow DOM Traversal (`content.js`)
+    // 5. Record
+    history.push({ action, result })
 
-Two traversal strategies are used:
+    // 6. Terminal conditions
+    if (action.tool === 'done' || action.tool === 'answer_question') break
+    if (!result.success && step > 0) break // don't retry indefinitely
 
-**`walkAll(root)`** — generator that yields every element in light DOM and
-recursively into every open `shadowRoot`. Used by `extractInteractiveElements`,
-the direct menu scan, `extractMainContentLinks` (shadow pierce pass),
-`extractBrightspaceCourseName`, `extractContactInfo`, and `extractInfoCards`.
+    // 7. Wait for DOM to settle before next observation
+    await waitFor(SETTLE_DELAY_MS) // 300ms
 
-```js
-function* walkAll(root) {
-  const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
-  let node;
-  while ((node = walker.nextNode())) {
-    yield node;
-    if (node.shadowRoot) yield* walkAll(node.shadowRoot);
+    step++
   }
 }
 ```
 
-**`pierceShadowDOM(root, collected, depth)`** — recursive collector that
-builds `{ links, text, buttons }` by walking `childNodes`. Used by
-`extractShadowContent()` which provides shadow contact text to `extractContactInfo`.
+### Why MAX_STEPS = 10
+Enough for: search (2 steps), multi-field form (4-6 steps), section navigation + read (2 steps).
+Prevents runaway loops. BLV users get feedback within seconds, not minutes.
 
-**`extractMainContentLinks` shadow pierce pass** — after the initial light DOM
-`querySelectorAll('a[href]')`, a second pass with `walkAll` collects anchors and
-custom elements (`tag.includes('-')`) that are inside shadow roots on Brightspace
-pages (profile `=== 'brightspace'`). Text resolution falls back to the shadow
-host element's `aria-label` / `innerText` when a shadow `<a>`'s own `innerText`
-is empty (course title lives in slotted content).
-
-### `getPageSignature` (`sidepanel.js`)
-
-Used to deduplicate `PAGE_UPDATED` messages and avoid re-rendering identical
-state:
-
-```js
-`${data.url}::${top3HeadingTexts}::${top3ActionLinkTexts}::${linkCount}`
-```
-
-`linkCount` is included so the signature changes when Tier-2 silent re-analysis
-adds course card links that weren't present in the first extraction pass.
-
-### Storage
-
-| Store | Key | Type | Description |
-|-------|-----|------|-------------|
-| `chrome.storage.local` | `setupComplete` | `boolean` | Whether the inline setup flow finished |
-| `chrome.storage.local` | `modelId` | `string \| null \| undefined` | See modelId semantics below |
-| `chrome.storage.local` | `modelDownloaded` | `boolean` | Whether model weights are cached |
-| `chrome.storage.local` | `micGranted` | `boolean` | Microphone permission granted during setup |
-| `chrome.storage.local` | `speechRate` | `number` | Speech rate chosen during setup |
-| `chrome.storage.local` | `tts_rate` | `number` | Active TTS rate (read by `tts.js`) |
-| `chrome.storage.local` | `tts_pitch` | `number` | Active TTS pitch |
-| `chrome.storage.local` | `tts_enabled` | `boolean` | TTS globally enabled/disabled |
-| `chrome.storage.local` | `srMode` | `boolean` | `true` = SR mode on (stored as `!_ttsEnabled`) |
-| `chrome.storage.session` | `tab_{tabId}` | `object` | Per-tab: `{ url, pageData, chatHistory, outlineLines, gistLine, analyzedAt }` |
-
-**`modelId` semantics** (`src/agent/llm.js`):
-
-```
-modelId === undefined  →  key absent — setup not yet run
-                          → use FALLBACK_MODEL_ID ('Llama-3.2-1B-Instruct-q4f32_1-MLC')
-
-modelId === null       →  setup ran; device has no capable WebGPU hardware
-                          → engineStatus = 'unavailable', heuristic-only mode
-
-modelId === '<string>' →  setup ran, WebGPU available
-                          → 3B model if adapter.limits.maxBufferSize >= 3 GB
-                          → 1B model otherwise
-```
-
-`chrome.storage.local.get` returns `{}` for absent keys, so a missing `modelId`
-produces `undefined` — not `null`. The `=== null` and `=== undefined` checks in
-`initEngine` must not be swapped.
+### Settle delay
+300ms between steps lets React/Vue re-render before the next DOM snapshot.
+Without this, the fresh extraction sees stale DOM and the LLM acts on wrong indices.
 
 ---
 
-## 5. Known Constraints
+## Tool Definitions (tools.ts)
 
-**Mic permission cannot be requested from a Chrome popup window.**
-Microphone permission must be requested from a tab context — the side panel
-qualifies. The inline setup flow in `sidepanel.js` handles the initial grant via
-`navigator.mediaDevices.getUserMedia`. Subsequent voice input is gated on the
-saved `micGranted` flag.
+Six tools. No more. Adding tools increases token cost and model confusion.
 
-**`SCROLL_TO_XPATH` cannot reach shadow DOM elements.**
-`document.evaluate(xpath, document, …)` cannot pierce shadow roots. XPaths
-generated for elements inside shadow roots are positional paths anchored within
-the shadow tree; they resolve to `null` in the document context.
-`scrollToXPath()` logs a console warning and returns `false` silently.
-Activation (click/navigate) still works via `ACTIVATE_ELEMENT` using
-`data-screen-agent-id` tags, which `findInShadowDOM()` resolves with `walkAll`.
+```typescript
+tools = [
+  {
+    name: 'click_element',
+    description: 'Click a button, link, or interactive element',
+    params: { index: number }
+  },
+  {
+    name: 'input_text',
+    description: 'Type text into an input field or text box',
+    params: { index: number, text: string }
+  },
+  {
+    name: 'search',
+    description: 'Type a search query into a search box and submit it',
+    params: { index: number, query: string }
+  },
+  {
+    name: 'scroll',
+    description: 'Scroll the page up or down',
+    params: { down: boolean, pixels: number }
+  },
+  {
+    name: 'answer_question',
+    description: 'Answer a question about the page content or navigate to a section',
+    params: { question: string }
+  },
+  {
+    name: 'done',
+    description: 'Task complete or unable to complete',
+    params: { message: string, success: boolean }
+  }
+]
+```
 
-**`extractKeyActionLinks` is light DOM only.**
-`extractKeyActionLinks()` uses `document.querySelectorAll` and does not call
-`walkAll`. Action buttons inside custom elements (e.g. Brightspace course cards)
-will not appear in the Key Actions section of the Page Map.
-
-**TTS `enqueue` must always be `false`.**
-Never pass `enqueue: true` to `chrome.tts.speak`. Queued utterances bypass the
-pause/resume state machine and cannot be stopped cleanly. Every `chrome.tts.speak`
-call in `tts.js` sets `enqueue: false` and is preceded by `chrome.tts.stop()`.
-Maintain this invariant at all new TTS call sites.
-
-**`modelId` null vs undefined distinction.**
-`null` means setup ran and the device has no capable WebGPU. `undefined` means
-setup has not run. In `initEngine`, the `=== null` branch sets
-`engineStatus = 'unavailable'` and returns early; the `=== undefined` branch
-falls through to the 1B fallback. These two states must not be conflated.
-
-**`inert` on `#panel-content` in SR mode.**
-When SR mode is active, `#panel-content` carries `inert=""`. Tab navigation
-cannot enter the panel body — screen reader users navigate via their reading
-cursor instead. The `#btn-sr-mode` button is outside `#panel-content` and
-remains reachable. Ensure any future controls that must be Tab-reachable in SR
-mode are also placed outside `#panel-content`.
-
----
-
-## 6. Current Development Focus
-
-### Brightspace Extraction (complete)
-
-Full shadow DOM traversal is implemented. Course links on the home page
-(`d2l-my-courses`) are extracted via the `extractMainContentLinks` shadow pierce
-pass. The Brightspace 2 s delayed re-analysis (`spa_settled`) ensures async-
-rendered course cards are captured after the SPA navigation settles. Course name
-is resolved from `document.title` or `d2l-breadcrumb-item` shadow DOM elements.
-
-### SR Mode (complete)
-
-SR mode silences Screen Agent's Chrome TTS and delivers all answers via the
-`#sa-panel-live` live region inside the side panel DOM. JAWS, NVDA, and
-VoiceOver pick up these announcements natively. Focus is moved to assistant
-answer bubbles (`tabindex="-1"`) so screen readers read them immediately via
-their virtual cursor.
-
-### Link Preview (complete)
-
-When a user activates an external link in the Page Map the extension offers a
-two-option keyboard flow in the Q&A panel:
-- `1` — Quick Summary: fetches the linked page via `FETCH_PREVIEW`, runs
-  `generateLinkPreview` in `llm.js`, speaks (or announces to SR region) the result
-- `2` — Go There: navigates the active tab to the URL
-- `Escape` — dismiss
-
-### Next: Formal User Study
-
-Weekly testing sessions with 6 BLV participants at BMCC. The current extraction
-pipeline and SR mode are stable enough for study use. Regressions in TTS
-narration, keyboard navigation, or interaction latency will surface immediately
-in participant sessions. Changes to narration wording, response phrasing, or key
-bindings must be verified against the BLV interaction model before merging.
+The LLM uses native tool calling (Qwen2.5-1.5B supports it). No XML function tag
+parsing. No manual routeManual fallback. No fragile regex parsers.
+If tool calling fails (malformed response), log it and call done(success: false).
 
 ---
 
-## 7. Research Context
+## Q&A and Reading Mode (qa.ts)
 
-| Item | Detail |
-|------|--------|
-| Institution | BMCC (Borough of Manhattan Community College) |
-| Project type | Faculty-directed research |
-| Target venues | CHI and ASSETS conferences |
-| Participants | 6 BLV (blind and low-vision) users, weekly testing sessions |
-| Privacy principle | Fully local LLM — no user data leaves the device |
-| Models | Llama-3.2-3B (`q4f32_1-MLC`) or Llama-3.2-1B (`q4f32_1-MLC`) via `@mlc-ai/web-llm`, running on WebGPU in-browser |
+When `answer_question` is called, this runs outside the loop:
+
+```typescript
+async function answerQuestion(question: string, pageData: PageData): Promise<string> {
+  // 1. Detect if question targets a specific section
+  const headingMatch = findMatchingHeading(question, pageData.headings)
+
+  // 2. Retrieve segments
+  let segments: Segment[]
+  if (headingMatch) {
+    // Scoped retrieval — only segments under that heading
+    segments = pageData.segments.filter(s =>
+      s.parentHeading?.text.toLowerCase().includes(headingMatch.text.toLowerCase())
+    )
+    if (segments.length === 0) {
+      // Honest degradation — don't hallucinate "this section is empty"
+      return `I couldn't find readable content for the "${headingMatch.text}" section.
+              It may use a format I can't read yet, like a table or image.`
+    }
+  } else {
+    // Global keyword retrieval
+    segments = retrieveByKeyword(question, pageData.segments, 6)
+  }
+
+  // 3. LLM call with segments as context (separate from action loop)
+  return await llm.answerFromContext(question, segments, pageData.headings)
+}
+```
+
+Navigation to a section:
+- "go to X section" → findMatchingHeading → SCROLL_TO_XPATH on heading element
+- Immediately followed by answer_question for that section
+- Both happen in one answer_question tool call from the user's perspective
+
+---
+
+## React UI (ui/sidepanel/)
+
+Build tool: Vite + React + TypeScript
+State: Zustand (no Redux, no Context for global state)
+Styling: Tailwind CSS (utility classes only, no custom CSS files)
+
+### Component responsibilities
+- `App.tsx` — mounts store, renders Chat + Input + PageMap
+- `Chat.tsx` — displays message history, auto-scrolls, aria-live for announcements
+- `Input.tsx` — mic button, text fallback input, triggers loop on submit
+- `PageMap.tsx` — renders heading list, click to jump, voice-navigable
+- `ModelStatus.tsx` — shows "Loading AI model..." during WebLLM init
+
+### Accessibility requirements for the UI itself
+The sidepanel must be usable by BLV users:
+- All interactive elements have aria-labels
+- Status changes announced via aria-live="polite"
+- Model loading progress announced
+- Action results announced immediately after execution
+- Never silent — if something happens, the user hears about it
+
+### useLoop.ts hook
+```typescript
+function useLoop() {
+  const [status, setStatus] = useState<'idle'|'running'|'done'>('idle')
+
+  async function submit(utterance: string) {
+    setStatus('running')
+    const pageData = await getPageData()     // from content script
+    await runLoop(utterance, pageData)        // agent loop
+    setStatus('idle')
+  }
+
+  return { status, submit }
+}
+```
+
+---
+
+## Chrome MV3 Message Passing
+
+Three message types only. Keep background.ts as a dumb relay.
+
+```typescript
+// sidepanel → background → content
+EXTRACT_PAGE    // returns PageData (elements, headings, segments)
+EXECUTE_ACTION  // { tool, params } → returns { success, message }
+GET_STATE       // returns current URL, tab info
+
+// All handlers return true (async response pattern)
+// Never use synchronous sendResponse for DOM operations
+```
+
+Background.ts does nothing except forward. No business logic in the service worker.
+This avoids MV3 service worker lifecycle issues — the service worker can sleep and
+wake without losing state because all state lives in the sidepanel's Zustand store.
+
+---
+
+## TypeScript Rules
+
+- `strict: true` in tsconfig — no implicit any
+- All exported functions have explicit return types
+- All Chrome message handlers typed with discriminated unions
+- `shared/types.ts` is the single source of truth for interfaces
+- No type assertions (`as X`) except in DOM operations where necessary, with a comment
+
+### Key types
+```typescript
+interface IndexedElement {
+  index: number
+  tag: string
+  text: string
+  role: string | null
+  type: string | null    // for inputs
+  ref: Element           // direct DOM reference, never serialized
+}
+
+interface PageData {
+  url: string
+  title: string
+  elements: IndexedElement[]   // capped at 40, fresh per step
+  headings: Heading[]          // content-scoped, cached per page load
+  segments: Segment[]          // with parentHeading, cached per page load
+}
+
+interface Heading {
+  level: number
+  text: string
+  xpath: string
+}
+
+interface Segment {
+  tag: string
+  text: string
+  xpath: string
+  parentHeading: { text: string; level: number } | null
+}
+
+interface AgentStep {
+  tool: string
+  params: Record<string, unknown>
+  result: { success: boolean; message: string }
+}
+
+type ToolResult = { success: boolean; message: string }
+```
+
+---
+
+## Build Pipeline
+
+```
+Vite + TypeScript + React
+  ├── sidepanel entry → dist/sidepanel/
+  ├── content entry → dist/content.js
+  ├── background entry → dist/background.js
+  └── manifest.json copied to dist/
+```
+
+No webpack. No separate build steps. `vite build` produces the complete extension.
+`vite dev` with HMR for sidepanel UI development (content/background still need
+manual reload in chrome://extensions).
+
+---
+
+## What We Learned From the Old Architecture (Do Not Repeat)
+
+1. **No routing layer.** Every bug this week was in or around routing.
+   The ReAct loop eliminates routing entirely.
+
+2. **No optimistic success messages.** Always ground success/failure in actual
+   post-action DOM state. "Activated X" when the button was disabled broke user trust.
+
+3. **No UUID stamping on DOM nodes.** SPAs re-render and UUIDs go stale.
+   In-memory Map rebuilt every step.
+
+4. **No monolithic files.** content.js at 21,000+ lines was impossible to reason about.
+   Each module does one thing.
+
+5. **No XML function tag parsing.** The fragile regex parser for Llama's manual routing
+   was the source of half the inconsistency bugs. Native tool calling only.
+
+6. **No context overflow.** 4096 is the hard ceiling. The token budget above keeps
+   each step at ~2600 tokens. Never add to the prompt without removing something else.
+
+7. **No heading contamination.** Wikipedia sidebar headings are not article headings.
+   isInsideChrome() filter is non-negotiable.
+
+8. **Click before fill.** React/Vue need a click event to initialize input state before
+   the native value setter works. Skipping this causes silent value-rejection.
+
+9. **Honest degradation over confident lies.** "I couldn't find readable content for
+   this section" is better than "This section is empty" when the section exists but
+   uses a format we can't read. BLV users cannot visually verify — trust is everything.
+
+---
+
+## Reference Codebases
+
+page-agent (Alibaba, MIT): https://github.com/alibaba/page-agent
+  Key files to reference:
+  - packages/page-controller/src/dom/dom_tree/index.js  → domTree.ts
+  - packages/page-controller/src/actions.ts             → click.ts, fill.ts
+  - packages/core/src/PageAgentCore.ts                  → loop.ts
+  - packages/core/src/tools/index.ts                    → tools.ts
+  - packages/core/src/prompts/system_prompt.md          → prompts.ts
+
+browser-use (MIT): https://github.com/browser-use/browser-use
+  page-agent's dom_tree is derived from this. Same patterns.
+
+WebLLM: https://github.com/mlc-ai/web-llm
+  Model: Qwen2.5-1.5B-Instruct-q4f16_1-MLC
+  Context: 4096 tokens (WASM compiled, cannot be changed without new binary)
+  Tool calling: supported natively (no manual XML parsing needed)
+
+---
+
+## Development Order
+
+Phase 1 — Foundation (get a working skeleton)
+  1. Vite + TS + React project setup, manifest.json, build pipeline
+  2. shared/types.ts and shared/constants.ts
+  3. background/index.ts (dumb relay only)
+  4. content/extraction/elements.ts (cursor-based, in-memory map)
+  5. content/actions/click.ts and fill.ts
+  6. content/index.ts (message listener)
+  7. agent/llm.ts (WebLLM init, model loading)
+  8. Verify: sidepanel can request page extraction and get indexed elements back
+
+Phase 2 — Agent loop
+  9. agent/tools.ts (6 tool definitions with Zod schemas)
+  10. agent/prompts.ts (system prompt, user prompt assembly)
+  11. agent/loop.ts (ReAct loop, 10 steps max)
+  12. Verify: "click the sign in button" works end to end
+
+Phase 3 — Full action coverage
+  13. content/actions/search.ts
+  14. content/extraction/headings.ts and segments.ts
+  15. agent/qa.ts (answer_question with heading-scoped retrieval)
+  16. Verify: fill form + submit, search on Amazon/YouTube, read Wikipedia sections
+
+Phase 4 — React UI
+  17. Zustand store
+  18. Chat.tsx, Input.tsx, PageMap.tsx
+  19. useVoice.ts (speech recognition)
+  20. Accessibility pass (aria-live, labels, announcements)
+  21. ModelStatus.tsx (loading indicator)
+
+Phase 5 — Polish
+  22. TypeScript strict mode clean-up
+  23. Error handling and honest degradation throughout
+  24. Performance: DOM cache per extraction pass (WeakMap, from page-agent pattern)
+  25. CSUN paper user study preparation
+
+Each phase ends with a working extension. Never break the extension to add a feature.

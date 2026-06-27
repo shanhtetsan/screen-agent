@@ -1,0 +1,86 @@
+import type { IndexedElement, AgentStep } from '../shared/types';
+import type { AgentAction } from './tools';
+
+// Mirror of fill.ts TEXT_TYPES — used on the serialized (no-DOM-ref) element list
+// so that prompts.ts and loop.ts can identify fillable fields without a live DOM.
+export const TEXT_FILL_TYPES = new Set([
+  'text', 'email', 'number', 'tel', 'password', 'search',
+  'url', 'date', 'month', 'week', 'time',
+]);
+
+// ARIA roles that indicate a text-accepting field.
+export const FILL_ROLES = new Set(['searchbox', 'textbox', 'combobox']);
+
+// Serialized element shape — ref is stripped before Chrome message transport.
+type SerializedElement = Pick<IndexedElement, 'index' | 'tag' | 'text' | 'type' | 'role'>;
+
+/**
+ * Returns true if the element's serialized metadata indicates it accepts typed
+ * text. Mirrors the runtime check in fill.ts but operates on the Chrome-message
+ * snapshot (no DOM ref). Exported for unit tests and for prompts.ts annotation.
+ *
+ * Covered cases:
+ *   <textarea>                          — always fillable
+ *   <input type="text|search|email|…">  — fillable by type membership
+ *   <input> (no type attr → null)       — defaults to "text" → fillable
+ *   role="searchbox|textbox|combobox"   — fillable by ARIA role
+ */
+export function isFillableByMetadata(el: SerializedElement): boolean {
+  if (el.tag === 'textarea') return true;
+  // getAttribute('type') returns null when the attribute is absent; null ?? 'text'
+  // mirrors the DOM default (HTMLInputElement.type === 'text' when unset).
+  if (el.tag === 'input') return TEXT_FILL_TYPES.has(el.type ?? 'text');
+  if (el.role !== null && FILL_ROLES.has(el.role)) return true;
+  return false;
+}
+
+/**
+ * Scans the serialized element list for the best unambiguous fillable candidate.
+ * Conservative: only returns a result when there is either:
+ *   (a) exactly one fillable field whose label matches "search" or "query", or
+ *   (b) exactly one fillable field in total.
+ * Returns null when the choice is ambiguous, to avoid mis-targeting.
+ * Exported for unit tests.
+ */
+export function findFillableCandidate(elements: SerializedElement[]): number | null {
+  const fillable = elements.filter(isFillableByMetadata);
+  if (fillable.length === 0) return null;
+
+  // Prefer a field whose visible label hints at "search"
+  const searchHint = fillable.find(el => /search|query/i.test(el.text));
+  if (searchHint) return searchHint.index;
+
+  // Only auto-correct when there is exactly one option (unambiguous)
+  if (fillable.length === 1) return fillable[0].index;
+
+  return null;
+}
+
+/**
+ * Returns true when the model has emitted the exact same failed action again,
+ * indicating it is looping without new information. Only fires when:
+ *   - there is a previous step
+ *   - that step failed
+ *   - the same tool was called with the same index
+ * Exported for unit tests.
+ */
+export function isIdenticalRepeat(
+  lastStep: AgentStep | undefined,
+  action: AgentAction,
+): boolean {
+  if (!lastStep || lastStep.result.success) return false;
+  if (lastStep.tool !== action.tool) return false;
+
+  // Extract index from both sides — only index-bearing tools can repeat identically
+  let currentIndex: number | undefined;
+  if (action.tool === 'click_element') currentIndex = action.params.index;
+  else if (action.tool === 'input_text') currentIndex = action.params.index;
+  else if (action.tool === 'search') currentIndex = action.params.index;
+
+  if (currentIndex === undefined) return false;
+
+  const lastIndex = typeof lastStep.params.index === 'number' ? lastStep.params.index : undefined;
+  if (lastIndex === undefined) return false;
+
+  return lastIndex === currentIndex;
+}

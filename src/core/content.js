@@ -410,6 +410,7 @@
   function extractInteractiveElements() {
     const INTERACTIVE_ROLES = new Set(['button', 'link', 'menuitem', 'tab', 'option']);
     const SKIP_HREF_RE = /^(#|javascript:|data:|blob:)/i;
+    const TEXT_INPUT_TYPES = new Set(['text', 'email', 'password', 'tel', 'number', 'search', 'url', 'date', 'month', 'week', 'time']);
 
     function getAccessibleName(el) {
       let name = normalizeText(
@@ -447,6 +448,23 @@
           } catch { name = ''; }
         }
       }
+
+      // For text inputs and textareas: aria-label/innerText above will be empty.
+      // Resolve via <label for>, ancestor <label>, placeholder, then name/type.
+      if (!name && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA')) {
+        const id = el.id;
+        if (id) {
+          const labelEl = document.querySelector(`label[for="${id}"]`);
+          if (labelEl) name = normalizeText(labelEl.textContent);
+        }
+        if (!name) {
+          const wrappingLabel = el.closest('label');
+          if (wrappingLabel) name = normalizeText(wrappingLabel.textContent);
+        }
+        if (!name) name = normalizeText(el.getAttribute('placeholder') || '');
+        if (!name) name = el.getAttribute('name') || el.type || 'input';
+      }
+
       return normalizeText(name);
     }
 
@@ -492,7 +510,9 @@
     function inferRoleFromTag(el) {
       const tag = el.tagName.toLowerCase();
       if (tag === 'a') return 'link';
-      if (tag === 'button' || tag === 'input') return 'button';
+      if (tag === 'button') return 'button';
+      if (tag === 'input') return TEXT_INPUT_TYPES.has(el.type) ? 'textbox' : 'button';
+      if (tag === 'textarea') return 'textbox';
       return tag;
     }
 
@@ -595,6 +615,8 @@
         } else if (INTERACTIVE_ROLES.has(role)) {
           isInteractive = true;
         } else if (tag === 'input' && (el.type === 'button' || el.type === 'submit')) {
+          isInteractive = true;
+        } else if (tag === 'textarea' || (tag === 'input' && TEXT_INPUT_TYPES.has(el.type))) {
           isInteractive = true;
         } else if (isCustomEl && (el.getAttribute('text') || el.getAttribute('href') || INTERACTIVE_ROLES.has(role))) {
           isInteractive = true;
@@ -812,13 +834,22 @@
     const contentRoot = getPrimaryContentRoot();
 
     // --- Headings ---
+    // Exclude headings that live in page chrome (nav, sidebar, TOC, footer, navboxes).
+    // Filter on the DOM element before mapping so we retain the element reference.
+    function isInsideChrome(el) {
+      return el.closest(
+        'nav, [role="navigation"], aside, [role="complementary"], footer, [role="contentinfo"], #toc, .navbox, .navtable, .sidebar, .mw-stack'
+      ) !== null;
+    }
     const headingEls = contentRoot.querySelectorAll('h1,h2,h3,h4,h5,h6');
-    const headings = Array.from(headingEls).map((el) => ({
-      level: parseInt(el.tagName[1]),
-      text: normalizeText(el.innerText),
-      id: el.id || null,
-      xpath: getXPath(el),
-    })).filter(h => h.text.length > 0);
+    const headings = Array.from(headingEls)
+      .filter(el => !isInsideChrome(el))
+      .map((el) => ({
+        level: parseInt(el.tagName[1]),
+        text: normalizeText(el.innerText),
+        id: el.id || null,
+        xpath: getXPath(el),
+      })).filter(h => h.text.length > 0);
 
     // --- ARIA / HTML5 landmarks ---
     const landmarkSelectors = [
@@ -886,27 +917,39 @@
     const meaningfulTags = new Set(['P','LI','TD','TH','BLOCKQUOTE','FIGCAPTION','DT','DD','ARTICLE','SECTION']);
     const segmentTexts = new Set();
 
-    function pushSegment(tag, text, xpath) {
+    function pushSegment(tag, text, xpath, heading) {
       const normalized = normalizeText(text);
       if (!normalized || normalized.length < 25) return;
       const key = normalized.slice(0, 220);
       if (segmentTexts.has(key)) return;
       segmentTexts.add(key);
-      segments.push({ tag, text: normalized.slice(0, 600), xpath });
+      segments.push({ tag, text: normalized.slice(0, 600), xpath, parentHeading: heading ?? null });
     }
+
+    let currentHeading = null;
 
     while (walker.nextNode()) {
       const el = walker.currentNode;
 
+      if (/^H[1-6]$/.test(el.tagName) && !isInsideChrome(el)) {
+        currentHeading = { text: normalizeText(el.innerText), level: parseInt(el.tagName[1]) };
+      }
+
       if (meaningfulTags.has(el.tagName)) {
-        pushSegment(el.tagName.toLowerCase(), el.innerText?.trim(), getXPath(el));
+        pushSegment(el.tagName.toLowerCase(), el.innerText?.trim(), getXPath(el), currentHeading);
       }
     }
 
     // Labeled widgets/cards often carry the answer users want on app-like pages,
     // but they are frequently built from divs/custom elements instead of paragraphs.
+    currentHeading = null;
     for (const el of walkAll(contentRoot)) {
       const tag = el.tagName.toLowerCase();
+
+      if (/^H[1-6]$/.test(el.tagName) && !isInsideChrome(el)) {
+        currentHeading = { text: normalizeText(el.innerText || el.textContent || ''), level: parseInt(el.tagName[1]) };
+      }
+
       const role = el.getAttribute?.('role')?.toLowerCase();
       const isWidget =
         role === 'region' ||
@@ -936,7 +979,7 @@
         ? `${label}: ${rawText}`
         : rawText;
 
-      pushSegment(tag, text, getXPath(el));
+      pushSegment(tag, text, getXPath(el), currentHeading);
     }
 
     // --- Gist text: first ~1500 chars of main content ---
@@ -947,6 +990,7 @@
         tag: 'shadow',
         text: shadowContent.shadowContactText.slice(0, 600),
         xpath: null,
+        parentHeading: null,
       });
     }
 
@@ -1536,6 +1580,91 @@
         }));
       }
       sendResponse({ success: true, method: 'click' });
+      return true;
+    } else if (msg.type === 'FILL_FIELD') {
+      const el = resolveActivationTarget(msg);
+
+      if (!el) { sendResponse({ success: false, reason: 'not_found' }); return true; }
+
+      const TEXT_INPUT_TYPES = new Set(['text', 'email', 'number', 'tel', 'password', 'search', 'url', 'date', 'month', 'week', 'time']);
+      function isTextLikeEl(node) {
+        const t = node.tagName.toLowerCase();
+        const itype = (node.getAttribute('type') || 'text').toLowerCase();
+        return (t === 'input' && TEXT_INPUT_TYPES.has(itype)) || t === 'textarea';
+      }
+
+      let target;
+      if (isTextLikeEl(el)) {
+        console.log('[Screen Agent] FILL_FIELD: used resolved element directly', { tag: el.tagName, id: msg.id });
+        target = el;
+      } else {
+        const child = el.querySelector(
+          'input:not([type=hidden]):not([type=button]):not([type=submit]):not([type=reset]):not([type=checkbox]):not([type=radio]), textarea'
+        );
+        if (child) {
+          console.log('[Screen Agent] FILL_FIELD: drilled down to child input', { childTag: child.tagName, childType: child.getAttribute('type'), parentTag: el.tagName, id: msg.id });
+          target = child;
+        } else {
+          console.log('[Screen Agent] FILL_FIELD: no fillable target found', { resolvedTag: el.tagName, id: msg.id });
+          sendResponse({ success: false, reason: 'not_a_text_field' });
+          return true;
+        }
+      }
+
+      const value = msg.value ?? '';
+      target.focus();
+
+      const proto = target.tagName.toLowerCase() === 'textarea' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+      const nativeSetter = Object.getOwnPropertyDescriptor(proto, 'value').set;
+      nativeSetter.call(target, value);
+
+      target.dispatchEvent(new Event('input', { bubbles: true }));
+      target.dispatchEvent(new Event('change', { bubbles: true }));
+
+      const finalValue = target.value;
+      if (finalValue === value) {
+        sendResponse({ success: true, finalValue });
+      } else {
+        sendResponse({ success: false, reason: 'value_mismatch', finalValue });
+      }
+      return true;
+    } else if (msg.type === 'SEARCH_AND_SUBMIT') {
+      const el = resolveActivationTarget({ id: msg.input_id });
+
+      if (!el) { sendResponse({ success: false, reason: 'not_found' }); return true; }
+
+      const TEXT_INPUT_TYPES = new Set(['text', 'email', 'number', 'tel', 'password', 'search', 'url', 'date', 'month', 'week', 'time']);
+      const tag = el.tagName.toLowerCase();
+      const itype = (el.getAttribute('type') || 'text').toLowerCase();
+      const isTextLike = (tag === 'input' && TEXT_INPUT_TYPES.has(itype)) || tag === 'textarea';
+      if (!isTextLike) { sendResponse({ success: false, reason: 'not_a_text_field' }); return true; }
+
+      el.focus();
+
+      const proto = el.tagName.toLowerCase() === 'textarea' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+      const nativeSetter = Object.getOwnPropertyDescriptor(proto, 'value').set;
+      nativeSetter.call(el, msg.query);
+
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+      el.dispatchEvent(new Event('change', { bubbles: true }));
+
+      if (el.value !== msg.query) {
+        sendResponse({ success: false, reason: 'value_mismatch', finalValue: el.value });
+        return true;
+      }
+
+      if (msg.submit_id) {
+        const submitEl = resolveActivationTarget({ id: msg.submit_id });
+        if (submitEl) {
+          submitEl.click();
+          sendResponse({ success: true, query: msg.query, method: 'button_click' });
+          return true;
+        }
+      }
+
+      el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true, cancelable: true }));
+      el.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true, cancelable: true }));
+      sendResponse({ success: true, query: msg.query, method: 'enter_key' });
       return true;
     } else if (msg.type === 'QUERY_TOGGLE_STATE') {
       const el = resolveActivationTarget(msg);

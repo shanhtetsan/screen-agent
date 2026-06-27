@@ -1,0 +1,98 @@
+<!--
+  Representative Wikipedia Vector 2022 DOM structure for unit tests.
+  Structurally faithful to real Wikipedia so tests are meaningful.
+
+  Key layout facts:
+  - h1.firstHeading lives OUTSIDE div.mw-parser-output (it's the page title)
+  - div.mw-parser-output is the clean article body: lead → h2 → content
+  - .mw-portlet sidebar (Tools, What links here, Cite this page) is chrome
+  - .catlinks and .printfooter are siblings of mw-parser-output — also chrome
+  - Infobox table is inside mw-parser-output (should NOT produce segments)
+-->
+<main id="content" class="mw-body">
+  <h1 id="firstHeading" class="firstHeading">Argentina national football team</h1>
+
+  <div id="bodyContent">
+    <div id="mw-content-text" class="mw-body-content">
+
+      <!-- ── Article body ── -->
+      <div class="mw-parser-output">
+
+        <!-- Infobox table — present in real Wikipedia; must not pollute segments -->
+        <table class="infobox vcard">
+          <tbody>
+            <tr><th>Nickname</th><td>La Albiceleste</td></tr>
+            <tr><th>Association</th><td>Argentine Football Association</td></tr>
+            <tr><th>FIFA ranking</th><td>1st (May 2025)</td></tr>
+          </tbody>
+        </table>
+
+        <!-- Lead section — no h2 above these; parentHeading should be null -->
+        <p>The <b>Argentina national football team</b> represents Argentina in men's international football and is administered by the Argentine Football Association (AFA), the governing body for football in Argentina.</p>
+        <p>Argentina has won the FIFA World Cup three times, in 1978, 1986, and 2022, making them one of the most successful nations in the history of the sport.</p>
+
+        <h2>History<span class="mw-editsection">[<a href="#" title="Edit section: History">edit</a>]</span></h2>
+        <p>Argentine football began in the late 19th century, largely through British influence, particularly from railway workers and teachers who brought the sport to the country.</p>
+        <p>The team played its first official international match in 1902, against Uruguay, which ended in a 6–0 defeat. They have since become one of the strongest footballing nations in the world.</p>
+        <p>In 1978, Argentina hosted and won the FIFA World Cup for the first time under manager César Luis Menotti, defeating the Netherlands 3–1 in the final with Mario Kempes scoring twice.</p>
+
+        <h2>Crest<span class="mw-editsection">[<a href="#" title="Edit section: Crest">edit</a>]</span></h2>
+        <p>The Argentina national team traditionally wears sky blue and white vertical stripes, inspired by the colours of the national flag. The away kit is typically dark navy.</p>
+        <p>The crest features the coat of arms of the Argentine Football Association, incorporating elements from the national flag and traditional symbols of Argentine identity.</p>
+
+        <h2>Players<span class="mw-editsection">[<a href="#" title="Edit section: Players">edit</a>]</span></h2>
+        <p>Argentina has produced many legendary footballers, including Diego Maradona, often cited as one of the greatest players of all time, and Lionel Messi, the record eight-time Ballon d'Or winner.</p>
+        <p>Other notable players include Gabriel Batistuta, one of Argentina's most prolific strikers, Javier Zanetti, and Sergio Agüero.</p>
+
+        <h3>Current squad<span class="mw-editsection">[<a href="#" title="Edit section: Current squad">edit</a>]</span></h3>
+        <p>The current squad is managed by Lionel Scaloni, who took charge in 2018. Under his leadership Argentina won the Copa América in 2021 and the FIFA World Cup in 2022 in Qatar.</p>
+        <p>Key players include Lionel Messi, goalkeeper Emiliano Martínez, and forwards Lautaro Martínez and Julián Álvarez.</p>
+
+        <h2>Management<span class="mw-editsection">[<a href="#" title="Edit section: Management">edit</a>]</span></h2>
+        <p>Lionel Scaloni became permanent head coach in 2019 after previously serving on an interim basis. He is the most successful Argentina manager in terms of major trophies.</p>
+        <p>The Argentine Football Association is responsible for all national teams and organises domestic football competitions throughout Argentina.</p>
+
+      </div><!-- /.mw-parser-output -->
+
+      <!-- ── Chrome siblings of mw-parser-output — MUST be excluded ── -->
+      <div class="catlinks" id="catlinks">
+        <div id="mw-normal-catlinks">
+          <a href="/wiki/Special:Categories">Categories</a>:
+          <ul>
+            <li><a href="/wiki/Category:Football">Football teams</a></li>
+            <li><a href="/wiki/Category:FIFA">FIFA member nations</a></li>
+            <li><a href="/wiki/Category:South_America">South American football</a></li>
+          </ul>
+        </div>
+      </div>
+      <div class="printfooter">
+        Retrieved from "<a href="https://en.wikipedia.org/wiki/Argentina_national_football_team">https://en.wikipedia.org/wiki/Argentina_national_football_team</a>"
+      </div>
+
+    </div><!-- /#mw-content-text -->
+  </div><!-- /#bodyContent -->
+
+  <!-- ── Sidebar portlets — also chrome, MUST be excluded from headings ── -->
+  <nav class="mw-portlet" id="p-tb" aria-labelledby="p-tb-label">
+    <h3 id="p-tb-label">Tools</h3>
+    <div class="body">
+      <ul>
+        <li id="t-whatlinkshere"><a href="/wiki/Special:WhatLinksHere/Argentina_national_football_team">What links here</a></li>
+        <li id="t-recentchangeslinked"><a href="/wiki/Special:RecentChangesLinked/Argentina">Related changes</a></li>
+        <li id="t-cite"><a href="/wiki/Special:CiteThisPage/Argentina">Cite this page</a></li>
+      </ul>
+    </div>
+  </nav>
+
+  <!-- Vector TOC — also chrome -->
+  <div class="vector-toc" id="mw-panel-toc">
+    <h3>Contents</h3>
+    <ul>
+      <li><a href="#History">1 History</a></li>
+      <li><a href="#Crest">2 Crest</a></li>
+      <li><a href="#Players">3 Players</a></li>
+      <li><a href="#Management">4 Management</a></li>
+    </ul>
+  </div>
+
+</main>

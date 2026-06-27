@@ -8,7 +8,7 @@ export default defineConfig({
     target: 'esnext',
     minify: false,
     rollupOptions: {
-      input: resolve(__dirname, 'src/core/content.js'),
+      input: resolve(__dirname, 'src/content/index.ts'),
       output: {
         entryFileNames: 'content.js',
         format: 'iife',
