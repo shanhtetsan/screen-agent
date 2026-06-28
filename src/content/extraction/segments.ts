@@ -1,5 +1,5 @@
 import type { Heading, Segment } from '../../shared/types';
-import { isInsideChrome, getContentRoot } from './domTree';
+import { isInsideChrome, getContentRoot, walkAll } from './domTree';
 import { getXPath, normalizeText, getCleanText } from './headings';
 
 const SEGMENT_TAGS = new Set(['p', 'li', 'td', 'blockquote', 'dd', 'dt', 'figcaption']);
@@ -9,6 +9,13 @@ const MAX_SEGMENTS = 200;
 let segmentCacheRoot: Element | null = null;
 let segmentCacheUrl: string = '';
 let segmentCacheValue: Segment[] = [];
+
+// Exported only for test isolation — resets the module-level cache.
+export function _clearSegmentCache(): void {
+  segmentCacheRoot = null;
+  segmentCacheUrl = '';
+  segmentCacheValue = [];
+}
 
 function getSegmentRoot(): Element {
   const contentRoot = getContentRoot();
@@ -32,10 +39,9 @@ export function extractSegments(headings: Heading[]): Segment[] {
   let currentHeading: { text: string; level: number; xpath: string } | null = null;
   let order = 0;
 
-  const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
-  let node = walker.nextNode() as Element | null;
-
-  while (node) {
+  // walkAll() recurses into every open shadow root, so segments inside web
+  // components are captured in document order alongside light-DOM segments.
+  for (const node of walkAll(root)) {
     const tag = node.tagName.toLowerCase();
 
     if (HEADING_RE.test(tag) && !isInsideChrome(node)) {
@@ -61,7 +67,6 @@ export function extractSegments(headings: Heading[]): Segment[] {
         });
       }
     }
-    node = walker.nextNode() as Element | null;
   }
 
   // Rank: prose first (preserving document order among prose), then the rest

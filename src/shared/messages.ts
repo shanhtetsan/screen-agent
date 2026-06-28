@@ -4,6 +4,7 @@ export const MessageType = {
   EXECUTE_ACTION: 'EXECUTE_ACTION',
   GET_STATE: 'GET_STATE',
   SCROLL_TO_ELEMENT: 'SCROLL_TO_ELEMENT',
+  PAGE_NAVIGATED: 'PAGE_NAVIGATED',
 } as const;
 
 export type MessageTypeName = (typeof MessageType)[keyof typeof MessageType];
@@ -32,9 +33,20 @@ export interface ScrollToElementMessage {
   elementId?: string;
 }
 
+// Sent by the background service worker to the side panel when the active tab
+// completes a navigation (hard load or SPA pushState). Two notifications are
+// sent per SPA nav: one at 300 ms (initial settle) and one at 1300 ms (async
+// web-component hydration). Universal — applies to all sites.
+export interface PageNavigatedMessage {
+  type: typeof MessageType.PAGE_NAVIGATED;
+  url: string;
+  tabId: number;
+}
+
 export type ChromeMessage =
   | PingMessage
   | ExtractPageMessage
   | ExecuteActionMessage
   | GetStateMessage
-  | ScrollToElementMessage;
+  | ScrollToElementMessage
+  | PageNavigatedMessage;

@@ -14,7 +14,7 @@ chrome.commands.onCommand.addListener((command) => {
 		return;
 	}
 	const type = {
-		"activate-voice": "ACTIVATE_VOICE",
+		"open-mic": "OPEN_MIC",
 		"open-qna": "OPEN_QNA",
 		"toggle-sr-mode": "TOGGLE_SR_MODE"
 	}[command];
@@ -31,6 +31,25 @@ chrome.commands.onCommand.addListener((command) => {
 			chrome.runtime.sendMessage({ type }).catch(() => {});
 		});
 	});
+});
+function broadcastPageNavigated(tabId, url) {
+	const msg = {
+		type: "PAGE_NAVIGATED",
+		url,
+		tabId
+	};
+	chrome.runtime.sendMessage(msg).catch(() => {});
+}
+chrome.webNavigation.onHistoryStateUpdated.addListener((details) => {
+	if (details.frameId !== 0) return;
+	const { tabId, url } = details;
+	setTimeout(() => broadcastPageNavigated(tabId, url), 300);
+	setTimeout(() => broadcastPageNavigated(tabId, url), 1300);
+});
+chrome.webNavigation.onCompleted.addListener((details) => {
+	if (details.frameId !== 0) return;
+	const { tabId, url } = details;
+	setTimeout(() => broadcastPageNavigated(tabId, url), 300);
 });
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
 	chrome.tabs.query({

@@ -61,12 +61,70 @@ describe('getSystemPrompt — action guidance sections', () => {
     expect(prompt).toContain('navigate_to_section');
     // navigate_to_section is scoped to content/article pages; app navigation uses click_element
     expect(prompt).toContain('NAVIGATING TO SECTIONS (article/content pages only)');
-    // search must never be used for navigation
-    expect(prompt).toContain('Do NOT use click_element or search for section navigation');
+    // LMS and app pages must NEVER use navigate_to_section — the new wording is explicit
+    expect(prompt).toContain('NEVER use navigate_to_section on: web apps, LMS');
   });
 
   it('contains TYPING AND SEARCHING scoped to explicit search tasks', () => {
     expect(getSystemPrompt()).toContain('Only use search or input_text when the user explicitly wants to type or run a search query');
+  });
+
+  it('explicitly forbids calling done when target is not visible', () => {
+    const prompt = getSystemPrompt();
+    // done tool description must warn against premature termination
+    expect(prompt).toContain('NEVER call done just because the target label is not in the current list');
+  });
+
+  it('contains CRITICAL warning to open menus before giving up', () => {
+    const prompt = getSystemPrompt();
+    expect(prompt).toContain('CRITICAL');
+    expect(prompt).toContain('DO NOT call done');
+  });
+
+  it('contains semantic mapping examples (grades → assessment)', () => {
+    const prompt = getSystemPrompt();
+    // Concrete semantic mappings help the small model pick the right menu on step 0
+    expect(prompt).toContain('"Grades"');
+    expect(prompt).toContain('"Assessment"');
+  });
+
+  it('instructs done(false) only after trying plausible menus', () => {
+    expect(getSystemPrompt()).toContain('Only call done(success:false) AFTER you have opened the plausible menus');
+  });
+});
+
+describe('assembleUserPrompt — step-0 navigation hint', () => {
+  const elements = [
+    { index: 0, tag: 'button', text: 'Assessment', type: null, role: null, ref: null as unknown as Element },
+  ];
+
+  it('adds a menu-hint note on step 0 for "go to" tasks', () => {
+    const out = assembleUserPrompt({ task: 'go to grades', history: [], elements });
+    expect(out).toContain('<note>');
+    expect(out).toContain('collapsed menu');
+    expect(out).toContain('Do NOT call done yet');
+  });
+
+  it('adds a menu-hint note for "open" tasks', () => {
+    const out = assembleUserPrompt({ task: 'open settings', history: [], elements });
+    expect(out).toContain('<note>');
+  });
+
+  it('does NOT add menu hint for non-navigation tasks (question)', () => {
+    const out = assembleUserPrompt({ task: 'what is on this page', history: [], elements });
+    expect(out).not.toContain('<note>');
+  });
+
+  it('does NOT add menu hint on steps after the first (history present)', () => {
+    const history = [{
+      tool: 'click_element',
+      params: { index: 0, _clickLabel: 'Assessment' },
+      result: { success: true, message: 'Clicked Assessment' },
+    }];
+    const out = assembleUserPrompt({ task: 'go to grades', history, elements });
+    expect(out).not.toContain('<note>');
+    // step_context is present instead
+    expect(out).toContain('<step_context>');
   });
 });
 

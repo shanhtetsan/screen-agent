@@ -91,6 +91,15 @@
 		if (typeof el.onclick === "function") return true;
 		return false;
 	}
+	function* walkAll(root) {
+		const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
+		let node = walker.nextNode();
+		while (node) {
+			yield node;
+			if (node.shadowRoot) yield* walkAll(node.shadowRoot);
+			node = walker.nextNode();
+		}
+	}
 	function getContentRoot() {
 		for (const sel of [
 			"div.mw-parser-output",
@@ -181,13 +190,7 @@
 		return kept.map(({ el }) => el);
 	}
 	function collectInteractive(root, out) {
-		const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
-		let node = walker.nextNode();
-		while (node) {
-			if (isElementVisible(node) && isInteractiveElement(node) && isTopElement(node)) out.push(node);
-			if (node.shadowRoot) collectInteractive(node.shadowRoot, out);
-			node = walker.nextNode();
-		}
+		for (const node of walkAll(root)) if (isElementVisible(node) && isInteractiveElement(node) && isTopElement(node)) out.push(node);
 	}
 	function buildElementMap() {
 		const raw = [];
@@ -263,6 +266,11 @@
 			seen.add(el);
 			candidates.push(el);
 		}
+		const HEADING_TAG_RE = /^h[1-6]$/i;
+		for (const el of walkAll(document.body)) if (HEADING_TAG_RE.test(el.tagName) && !seen.has(el)) {
+			seen.add(el);
+			candidates.push(el);
+		}
 		for (const el of candidates) {
 			if (isInsideChrome(el)) continue;
 			if (!isHeadingVisible(el)) continue;
@@ -310,9 +318,7 @@
 		const raw = [];
 		let currentHeading = null;
 		let order = 0;
-		const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
-		let node = walker.nextNode();
-		while (node) {
+		for (const node of walkAll(root)) {
 			const tag = node.tagName.toLowerCase();
 			if (HEADING_RE.test(tag) && !isInsideChrome(node)) currentHeading = {
 				text: getCleanText(node),
@@ -332,7 +338,6 @@
 					order: order++
 				});
 			}
-			node = walker.nextNode();
 		}
 		const prose = raw.filter((r) => r.isProse).sort((a, b) => a.order - b.order);
 		const rest = raw.filter((r) => !r.isProse).sort((a, b) => a.order - b.order);
@@ -514,7 +519,8 @@
 		EXTRACT_PAGE: "EXTRACT_PAGE",
 		EXECUTE_ACTION: "EXECUTE_ACTION",
 		GET_STATE: "GET_STATE",
-		SCROLL_TO_ELEMENT: "SCROLL_TO_ELEMENT"
+		SCROLL_TO_ELEMENT: "SCROLL_TO_ELEMENT",
+		PAGE_NAVIGATED: "PAGE_NAVIGATED"
 	};
 	//#endregion
 	//#region src/content/index.ts

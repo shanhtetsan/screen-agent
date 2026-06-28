@@ -1,6 +1,6 @@
 import { MAX_ELEMENTS } from '../../shared/constants';
 import type { IndexedElement } from '../../shared/types';
-import { isElementVisible, isInteractiveElement, isTopElement } from './domTree';
+import { isElementVisible, isInteractiveElement, isTopElement, walkAll } from './domTree';
 
 // ── Label classification ───────────────────────────────────────────────────────
 
@@ -160,16 +160,10 @@ export function rankAndCap(elements: Element[], cap: number): Element[] {
 // ── DOM collection ────────────────────────────────────────────────────────────
 
 function collectInteractive(root: Node, out: Element[]): void {
-  const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
-  let node = walker.nextNode() as Element | null;
-  while (node) {
+  for (const node of walkAll(root)) {
     if (isElementVisible(node) && isInteractiveElement(node) && isTopElement(node)) {
       out.push(node);
     }
-    if (node.shadowRoot) {
-      collectInteractive(node.shadowRoot, out);
-    }
-    node = walker.nextNode() as Element | null;
   }
 }
 

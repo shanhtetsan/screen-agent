@@ -41,12 +41,12 @@
       },
       "description": "Open Screen Agent side panel"
     },
-    "activate-voice": {
+    "open-mic": {
       "suggested_key": {
-        "default": "Alt+Shift+V",
-        "mac": "Alt+Shift+V"
+        "default": "Alt+Shift+M",
+        "mac": "Alt+Shift+M"
       },
-      "description": "Activate voice input"
+      "description": "Toggle voice input (microphone)"
     },
     "open-qna": {
       "suggested_key": {

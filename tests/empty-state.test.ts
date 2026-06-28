@@ -90,7 +90,11 @@ describe('KEYBOARD_HINT', () => {
     expect(KEYBOARD_HINT.trim().length).toBeGreaterThan(0);
   });
 
-  it('mentions the correct keyboard shortcut', () => {
+  it('mentions Alt+Shift+Q (focus text input)', () => {
     expect(KEYBOARD_HINT).toContain('Alt+Shift+Q');
+  });
+
+  it('mentions Alt+Shift+M (toggle voice input)', () => {
+    expect(KEYBOARD_HINT).toContain('Alt+Shift+M');
   });
 });

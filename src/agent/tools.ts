@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { jsonrepair } from 'jsonrepair';
 
 // ── Zod schemas (used for runtime validation of parsed LLM arguments) ──────────
 
@@ -21,7 +22,7 @@ export type AgentAction =
   | { tool: 'answer_question'; params: z.infer<typeof answerQuestionSchema> }
   | { tool: 'done'; params: z.infer<typeof doneSchema> };
 
-const FALLBACK_ACTION: AgentAction = {
+export const FALLBACK_ACTION: AgentAction = {
   tool: 'done',
   params: { message: 'I could not determine a valid action', success: false },
 };
@@ -57,20 +58,14 @@ function extractJSON(text: string): string | null {
   return null;
 }
 
-// ── parseAction ────────────────────────────────────────────────────────────────
-// chatComplete() now returns plain text. The model is prompted to output a JSON
-// object: {"tool": "<name>", "params": {...}}.
-// We extract the first balanced JSON object, then Zod-validate the params.
+// ── dispatchAction ─────────────────────────────────────────────────────────────
+// Routes a parsed object to the right Zod schema. Returns null on unknown tool
+// or schema validation failure — never throws. Callers decide the fallback.
 
-export function parseAction(text: string): AgentAction {
+function dispatchAction(parsed: Record<string, unknown>): AgentAction | null {
+  const name = parsed['tool'];
+  const args = (parsed['params'] ?? {}) as Record<string, unknown>;
   try {
-    const json = extractJSON(text);
-    if (!json) return FALLBACK_ACTION;
-
-    const parsed = JSON.parse(json) as Record<string, unknown>;
-    const name = parsed['tool'];
-    const args = (parsed['params'] ?? {}) as Record<string, unknown>;
-
     switch (name) {
       case 'click_element':
         return { tool: 'click_element', params: clickElementSchema.parse(args) };
@@ -87,9 +82,58 @@ export function parseAction(text: string): AgentAction {
       case 'done':
         return { tool: 'done', params: doneSchema.parse(args) };
       default:
-        return FALLBACK_ACTION;
+        return null;
     }
   } catch {
-    return FALLBACK_ACTION;
+    return null;
   }
+}
+
+// ── parseAction ────────────────────────────────────────────────────────────────
+// Two-path parser for small-model JSON sloppiness.
+//
+// Fast path  — strict extraction + JSON.parse.  Covers well-formed output.
+// Repair path — jsonrepair fixes common malformations (missing key close-quote,
+//               unquoted keys, trailing commas, single quotes), then re-parses.
+//               Only reached when the fast path fails.
+//
+// Either way the Zod schemas guard semantic correctness; repair is syntax-only.
+// Falls to FALLBACK_ACTION only when both paths fail.
+
+export function parseAction(text: string): AgentAction {
+  // ── Fast path: strict JSON ─────────────────────────────────────────────────
+  const json = extractJSON(text);
+  if (json) {
+    try {
+      const parsed = JSON.parse(json) as Record<string, unknown>;
+      const action = dispatchAction(parsed);
+      if (action) return action;
+    } catch { /* fall through to repair */ }
+  }
+
+  // ── Repair path: patch → jsonrepair → re-parse ────────────────────────────
+  // Strip fences first so both patch and jsonrepair see clean text.
+  try {
+    const stripped = text.replace(/```(?:json)?[\w]*/g, '').trim();
+
+    // Phase 1 — targeted fix for Qwen's most common malformation:
+    // missing closing quote on numeric-valued keys.
+    //   {"index: 17}  →  {"index": 17}
+    // Matches: after { or , (key position), "word: digits → "word": digits.
+    const patched = stripped.replace(/([{,]\s*)"(\w+):\s*(\d+)/g, '$1"$2": $3');
+
+    // Phase 2 — general repair: trailing commas, unquoted keys, single quotes.
+    const repaired = jsonrepair(patched);
+    const repairedJson = extractJSON(repaired);
+    if (repairedJson) {
+      const parsed = JSON.parse(repairedJson) as Record<string, unknown>;
+      const action = dispatchAction(parsed);
+      if (action) {
+        console.log('[ScreenAgent] parseAction repaired malformed model JSON:', JSON.stringify(text).slice(0, 120));
+        return action;
+      }
+    }
+  } catch { /* repair also failed — fall through */ }
+
+  return FALLBACK_ACTION;
 }

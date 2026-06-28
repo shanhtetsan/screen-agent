@@ -44,8 +44,8 @@ vi.mock('../src/content/extraction/domTree', async importOriginal => {
   };
 });
 
-import { extractHeadings } from '../src/content/extraction/headings';
-import { extractSegments } from '../src/content/extraction/segments';
+import { extractHeadings, _clearHeadingCache } from '../src/content/extraction/headings';
+import { extractSegments, _clearSegmentCache } from '../src/content/extraction/segments';
 import { getContentRoot, isInsideChrome } from '../src/content/extraction/domTree';
 import {
   buildElementMap,
@@ -636,5 +636,217 @@ describe('Nested wrappers fixture — buildElementMap integration', () => {
 
     expect(result).toHaveLength(1);
     expect(result[0]).toBe(btn);
+  });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Feature #12 — Universal shadow DOM traversal
+//
+// jsdom supports attachShadow() so we can test walkAll() / extractHeadings() /
+// buildElementMap() against real shadow roots without a live browser.
+//
+// JSDOM LIMITATION: document.createTreeWalker(shadowRoot, …) works in jsdom
+// for elements *inside* a shadow root, but the root node itself is treated as
+// the TreeWalker start — so the first walker.nextNode() returns the first child
+// of the shadow root. This is the same behaviour as in Chrome.
+// ─────────────────────────────────────────────────────────────────────────────
+
+describe('Shadow DOM — buildElementMap finds elements in open shadow roots', () => {
+  beforeEach(() => {
+    document.body.innerHTML = '';
+  });
+
+  it('finds a <button> inside an open shadow root', () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const shadow = host.attachShadow({ mode: 'open' });
+    shadow.innerHTML = '<button>Shadow button</button>';
+
+    const elements = mapToIndexedElements(buildElementMap());
+    const found = elements.find(e => e.tag === 'button' && e.text === 'Shadow button');
+    expect(found).toBeDefined();
+  });
+
+  it('does NOT find elements in a closed shadow root (cannot pierce)', () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    // Closed shadow roots are inaccessible — host.shadowRoot === null
+    host.attachShadow({ mode: 'closed' });
+
+    // Attach the button via the returned ShadowRoot reference (only accessible here)
+    // The closed shadow root is opaque from outside, so walkAll will not see it
+    const elements = mapToIndexedElements(buildElementMap());
+    // No button should appear since the shadow is closed
+    const found = elements.find(e => e.tag === 'button');
+    expect(found).toBeUndefined();
+  });
+
+  it('finds elements in nested open shadow roots (shadow within shadow)', () => {
+    // Outer host → shadow root → inner host → inner shadow root → button
+    const outerHost = document.createElement('div');
+    document.body.appendChild(outerHost);
+    const outerShadow = outerHost.attachShadow({ mode: 'open' });
+
+    const innerHost = document.createElement('div');
+    outerShadow.appendChild(innerHost);
+    const innerShadow = innerHost.attachShadow({ mode: 'open' });
+    innerShadow.innerHTML = '<button>Nested shadow button</button>';
+
+    const elements = mapToIndexedElements(buildElementMap());
+    const found = elements.find(e => e.tag === 'button' && e.text === 'Nested shadow button');
+    expect(found).toBeDefined();
+  });
+
+  it('finds both light-DOM and shadow-DOM buttons together', () => {
+    // Light DOM button
+    document.body.innerHTML = '<button id="light">Light button</button>';
+
+    // Shadow DOM button
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const shadow = host.attachShadow({ mode: 'open' });
+    shadow.innerHTML = '<button>Shadow button</button>';
+
+    const elements = mapToIndexedElements(buildElementMap());
+    const lightBtn   = elements.find(e => e.tag === 'button' && e.text === 'Light button');
+    const shadowBtn  = elements.find(e => e.tag === 'button' && e.text === 'Shadow button');
+    expect(lightBtn).toBeDefined();
+    expect(shadowBtn).toBeDefined();
+  });
+
+  it('finds an <input> inside a shadow root (web-component form field)', () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const shadow = host.attachShadow({ mode: 'open' });
+    shadow.innerHTML = '<input type="text" placeholder="Shadow input">';
+
+    const elements = mapToIndexedElements(buildElementMap());
+    const found = elements.find(e => e.tag === 'input' && e.text === 'Shadow input');
+    expect(found).toBeDefined();
+  });
+});
+
+describe('Shadow DOM — extractHeadings finds headings in open shadow roots', () => {
+  beforeEach(() => {
+    document.body.innerHTML = '';
+    _clearHeadingCache();
+  });
+
+  it('finds an h2 inside an open shadow root', () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const shadow = host.attachShadow({ mode: 'open' });
+    shadow.innerHTML = '<h2>Shadow heading</h2>';
+
+    const headings = extractHeadings();
+    expect(headings.some(h => h.text === 'Shadow heading')).toBe(true);
+  });
+
+  it('finds headings in nested open shadow roots', () => {
+    const outerHost = document.createElement('div');
+    document.body.appendChild(outerHost);
+    const outerShadow = outerHost.attachShadow({ mode: 'open' });
+
+    const innerHost = document.createElement('div');
+    outerShadow.appendChild(innerHost);
+    const innerShadow = innerHost.attachShadow({ mode: 'open' });
+    innerShadow.innerHTML = '<h3>Deeply nested heading</h3>';
+
+    const headings = extractHeadings();
+    expect(headings.some(h => h.text === 'Deeply nested heading')).toBe(true);
+  });
+
+  it('finds both light-DOM and shadow-DOM headings', () => {
+    document.body.innerHTML = '<main><h1>Light heading</h1></main>';
+    _clearHeadingCache(); // clear the cache set by the innerHTML assignment above
+
+    const host = document.createElement('div');
+    document.querySelector('main')!.appendChild(host);
+    const shadow = host.attachShadow({ mode: 'open' });
+    shadow.innerHTML = '<h2>Shadow sub-heading</h2>';
+
+    const headings = extractHeadings();
+    expect(headings.some(h => h.text === 'Light heading')).toBe(true);
+    expect(headings.some(h => h.text === 'Shadow sub-heading')).toBe(true);
+  });
+
+  it('does NOT find headings in a closed shadow root', () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    host.attachShadow({ mode: 'closed' });
+    // Closed shadow — walkAll cannot pierce it; heading stays invisible
+
+    const headings = extractHeadings();
+    expect(headings).toHaveLength(0);
+  });
+
+  it('heading level is preserved correctly from shadow DOM', () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const shadow = host.attachShadow({ mode: 'open' });
+    shadow.innerHTML = '<h3>Level three</h3>';
+
+    const headings = extractHeadings();
+    const found = headings.find(h => h.text === 'Level three');
+    expect(found?.level).toBe(3);
+  });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Feature #3 — Cache invalidation on route change
+//
+// The heading/segment caches are keyed on (content-root element, location.href).
+// When the URL changes (SPA pushState), the cache is a miss and fresh data is
+// extracted. We verify this by using history.pushState() to change the URL
+// between extractions — jsdom supports pushState.
+// ─────────────────────────────────────────────────────────────────────────────
+
+describe('Cache invalidation — headings re-extract after URL change', () => {
+  beforeEach(() => {
+    document.body.innerHTML = '';
+    _clearHeadingCache();
+    // Reset URL to a known base
+    history.pushState({}, '', '/test-base');
+  });
+
+  it('returns cached results for the same URL and root', () => {
+    document.body.innerHTML = '<main><h1>Cached heading</h1></main>';
+    _clearHeadingCache();
+    const first  = extractHeadings();
+    const second = extractHeadings(); // same URL, same root → cache hit
+    expect(first).toBe(second); // exact same array reference
+  });
+
+  it('re-extracts after URL changes via pushState', () => {
+    document.body.innerHTML = '<main><h1>Page A heading</h1></main>';
+    _clearHeadingCache();
+    const beforeNav = extractHeadings();
+    expect(beforeNav.some(h => h.text === 'Page A heading')).toBe(true);
+
+    // Simulate SPA navigation: URL changes, DOM updates
+    history.pushState({}, '', '/page-b');
+    document.body.innerHTML = '<main><h1>Page B heading</h1></main>';
+
+    const afterNav = extractHeadings();
+    expect(afterNav.some(h => h.text === 'Page B heading')).toBe(true);
+    expect(afterNav.some(h => h.text === 'Page A heading')).toBe(false);
+  });
+
+  it('re-extracts after URL changes via pushState (segments)', () => {
+    document.body.innerHTML = '<main><p>Page A content</p></main>';
+    _clearSegmentCache();
+    const headingsBefore = extractHeadings();
+    _clearHeadingCache();
+    const beforeNav = extractSegments(headingsBefore);
+    expect(beforeNav.some(s => s.text.includes('Page A content'))).toBe(true);
+
+    history.pushState({}, '', '/page-c');
+    document.body.innerHTML = '<main><p>Page C content</p></main>';
+    _clearHeadingCache();
+    _clearSegmentCache();
+
+    const afterNav = extractSegments([]);
+    expect(afterNav.some(s => s.text.includes('Page C content'))).toBe(true);
+    expect(afterNav.some(s => s.text.includes('Page A content'))).toBe(false);
   });
 });

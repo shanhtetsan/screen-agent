@@ -372,3 +372,267 @@ describe('answer_question terminates immediately', () => {
     expect(extractCalls).toHaveLength(1);
   });
 });
+
+// ── 8. Label-based unproductive-repeat guard ──────────────────────────────────
+
+describe('label-based unproductive-repeat guard stops the loop', () => {
+  it('blocks same-label back-to-back successful clicks (Tools → Tools, different indices)', async () => {
+    // Re-extraction renumbers "Tools" from index 5 to index 3 after a click,
+    // but the label stays the same. The index-based guard would miss this;
+    // the label-based guard must catch it.
+    vi.mocked(chatComplete)
+      .mockResolvedValueOnce('{"tool":"click_element","params":{"index":5}}')
+      .mockResolvedValueOnce('{"tool":"click_element","params":{"index":3}}');
+
+    setupMocks([
+      () => ({ ok: true }),                                              // PING
+      () => pageData('https://site.com/', 'LMS', [
+        { index: 5, tag: 'button', text: 'Tools', role: null, type: null },
+      ]),                                                                // EXTRACT step 0
+      () => ({ success: true, message: 'Clicked Tools' }),              // EXECUTE step 0
+      () => pageData('https://site.com/', 'LMS', [
+        { index: 3, tag: 'button', text: 'Tools', role: null, type: null },
+      ]),                                                                // EXTRACT step 1
+      // Label guard fires — no EXECUTE on step 1
+    ]);
+
+    const result = await runLoop('go to grades');
+    expect(result.success).toBe(false);
+    expect(result.message).toMatch(/kept choosing/i);
+    expect(vi.mocked(chatComplete)).toHaveBeenCalledTimes(2);
+  });
+
+  it('does NOT block a legitimate two-step click (Assessment → Grades)', async () => {
+    const URL_A = 'https://lms.example.com/home';
+    const URL_B = 'https://lms.example.com/grades';
+
+    vi.mocked(chatComplete)
+      .mockResolvedValueOnce('{"tool":"click_element","params":{"index":1}}')
+      .mockResolvedValueOnce('{"tool":"click_element","params":{"index":2}}');
+
+    setupMocks([
+      () => ({ ok: true }),
+      () => pageData(URL_A, 'Home', [
+        { index: 1, tag: 'button', text: 'Assessment', role: null, type: null },
+      ]),
+      () => ({ success: true, message: 'Clicked Assessment' }),
+      () => pageData(URL_A, 'Home', [
+        { index: 1, tag: 'button', text: 'Assessment', role: null, type: null },
+        { index: 2, tag: 'a', text: 'Grades', role: null, type: null },
+      ]),
+      () => ({ success: true, message: 'Clicked Grades' }),
+      () => pageData(URL_B, 'Grades', []),
+    ]);
+
+    const result = await runLoop('go to grades');
+    expect(result.success).toBe(true);
+    expect(result.message).toMatch(/grades/i);
+    expect(vi.mocked(chatComplete)).toHaveBeenCalledTimes(2);
+  });
+
+  it('does NOT block wizard Next→input_text→Next pattern (login form)', async () => {
+    // Simulates a two-step login wizard: click Next (after email) → type password → click Next.
+    // The A→B→A oscillation check was removed because it caused false failures here.
+    // The loop should reach the URL change (login success) and return success.
+    const URL_HOME = 'https://lms.example.com/home';
+
+    vi.mocked(chatComplete)
+      .mockResolvedValueOnce('{"tool":"click_element","params":{"index":1}}')          // Next (after email)
+      .mockResolvedValueOnce('{"tool":"input_text","params":{"index":2,"text":"pw"}}') // type password
+      .mockResolvedValueOnce('{"tool":"click_element","params":{"index":1}}');         // Next again (submit)
+
+    setupMocks([
+      () => ({ ok: true }),                                              // PING
+      () => pageData('https://lms.example.com/login', 'Login', [
+        { index: 1, tag: 'button', text: 'Next', role: null, type: null },
+        { index: 2, tag: 'input', text: 'Email', role: null, type: 'email' },
+      ]),                                                                // EXTRACT step 0
+      () => ({ success: true, message: 'Clicked Next' }),               // EXECUTE step 0
+      () => pageData('https://lms.example.com/login', 'Login', [
+        { index: 1, tag: 'button', text: 'Next', role: null, type: null },
+        { index: 2, tag: 'input', text: 'Password', role: null, type: 'password' },
+      ]),                                                                // EXTRACT step 1
+      () => ({ success: true, message: 'Typed text' }),                 // EXECUTE step 1 (input)
+      () => pageData('https://lms.example.com/login', 'Login', [
+        { index: 1, tag: 'button', text: 'Next', role: null, type: null },
+      ]),                                                                // EXTRACT step 2
+      () => ({ success: true, message: 'Clicked Next' }),               // EXECUTE step 2
+      () => pageData(URL_HOME, 'LMS Home', []),                         // EXTRACT step 3 → URL changed
+    ]);
+
+    const result = await runLoop('log in');
+    expect(result.success).toBe(true);
+    expect(result.message).toMatch(/lms home/i);
+    // All three LLM calls happened — the wizard was NOT blocked mid-flow
+    expect(vi.mocked(chatComplete)).toHaveBeenCalledTimes(3);
+  });
+});
+
+// ── 9. Guard fires after target already reached → success ────────────────────
+
+describe('label guard recognizes reached target = success', () => {
+  it('reports "Opened Grades" when guard fires after Grades was already successfully clicked', async () => {
+    // Scenario: "go to grades"
+    //   step 0: click Assessment (dropdown opens, same URL)
+    //   step 1: Grades appears → click Grades (content script returns success,
+    //           but SPA navigation takes >300ms so URL hasn't changed yet at step 2)
+    //   step 2: EXTRACT still shows old URL; Grades nav-link on new page is visible
+    //           → model picks Grades again → isUnproductiveRepeat fires (A→A)
+    //           → last click was Grades (success), "grades" ∈ task → return success
+    const URL_A = 'https://lms.example.com/home';
+
+    vi.mocked(chatComplete)
+      .mockResolvedValueOnce('{"tool":"click_element","params":{"index":1}}') // Assessment
+      .mockResolvedValueOnce('{"tool":"click_element","params":{"index":2}}') // Grades
+      .mockResolvedValueOnce('{"tool":"click_element","params":{"index":5}}'); // Grades (renumbered on new page)
+
+    setupMocks([
+      () => ({ ok: true }),                                                    // PING
+      () => pageData(URL_A, 'Home', [
+        { index: 1, tag: 'button', text: 'Assessment', role: null, type: null },
+      ]),                                                                      // EXTRACT step 0
+      () => ({ success: true, message: 'Clicked Assessment' }),               // EXECUTE step 0
+      () => pageData(URL_A, 'Home', [
+        { index: 1, tag: 'button', text: 'Assessment', role: null, type: null },
+        { index: 2, tag: 'a', text: 'Grades', role: null, type: null },
+      ]),                                                                      // EXTRACT step 1
+      () => ({ success: true, message: 'Clicked Grades' }),                   // EXECUTE step 1
+      () => pageData(URL_A, 'Grades', [                                        // EXTRACT step 2 — URL unchanged (SPA nav pending)
+        { index: 5, tag: 'a', text: 'Grades', role: null, type: null },      // Grades nav-link on new page
+      ]),                                                                      // guard fires before EXECUTE step 2
+    ]);
+
+    const result = await runLoop('go to grades');
+    expect(result.success).toBe(true);
+    expect(result.message).toMatch(/opened grades/i);
+    // All three LLM calls happened; guard fired before the third EXECUTE
+    expect(vi.mocked(chatComplete)).toHaveBeenCalledTimes(3);
+  });
+
+  it('still reports failure when guard fires but last click does NOT match the task', async () => {
+    // Tools → Tools with task "go to grades": "tools" not in task → genuine spin → failure
+    vi.mocked(chatComplete)
+      .mockResolvedValueOnce('{"tool":"click_element","params":{"index":5}}') // Tools
+      .mockResolvedValueOnce('{"tool":"click_element","params":{"index":3}}'); // Tools again (renumbered)
+
+    setupMocks([
+      () => ({ ok: true }),
+      () => pageData('https://site.com/', 'LMS', [
+        { index: 5, tag: 'button', text: 'Tools', role: null, type: null },
+      ]),
+      () => ({ success: true, message: 'Clicked Tools' }),
+      () => pageData('https://site.com/', 'LMS', [
+        { index: 3, tag: 'button', text: 'Tools', role: null, type: null },
+      ]),
+    ]);
+
+    const result = await runLoop('go to grades');
+    expect(result.success).toBe(false);
+    expect(result.message).toMatch(/kept choosing/i);
+  });
+
+  it('still reports failure when guard fires and the matching click had failed', async () => {
+    // Model tries Grades (fails) then tries Grades again with a different index.
+    // isUnproductiveRepeat fires; last click was Grades but result.success=false → still failure.
+    vi.mocked(chatComplete)
+      .mockResolvedValueOnce('{"tool":"click_element","params":{"index":2}}') // Grades — fails
+      .mockResolvedValueOnce('{"tool":"click_element","params":{"index":5}}'); // Grades again (renumbered)
+
+    setupMocks([
+      () => ({ ok: true }),
+      () => pageData('https://site.com/', 'LMS', [
+        { index: 2, tag: 'a', text: 'Grades', role: null, type: null },
+      ]),
+      () => ({ success: false, message: 'Element not clickable' }),           // click FAILS
+      () => pageData('https://site.com/', 'LMS', [
+        { index: 5, tag: 'a', text: 'Grades', role: null, type: null },
+      ]),
+    ]);
+
+    const result = await runLoop('go to grades');
+    expect(result.success).toBe(false);
+    expect(result.message).toMatch(/kept choosing/i);
+  });
+});
+
+// ── 10. Channel-closed on EXECUTE_ACTION = navigation success ─────────────────
+
+describe('channel-closed error on EXECUTE click is treated as navigation success', () => {
+  it('returns success with "Opened X" when click closes the message channel', async () => {
+    vi.mocked(chatComplete).mockResolvedValueOnce(
+      '{"tool":"click_element","params":{"index":1}}'
+    );
+
+    mockTabsQuery.mockImplementation((_: unknown, cb: (tabs: unknown[]) => void) => {
+      cb([{ id: MOCK_TAB_ID }]);
+    });
+
+    let callIdx = 0;
+    mockTabsSendMessage.mockImplementation(
+      (_tabId: number, msg: Record<string, unknown>, callback: (r: unknown) => void) => {
+        callIdx++;
+        if (callIdx === 1) {
+          callback({ ok: true });                                        // PING
+        } else if (callIdx === 2) {
+          callback(pageData('https://site.com/', 'Home', [
+            { index: 1, tag: 'a', text: 'Grades', role: null, type: null },
+          ]));                                                           // EXTRACT step 0
+        } else if (callIdx === 3 && msg.type === MessageType.EXECUTE_ACTION) {
+          // Click navigated the page — Chrome closes the message channel
+          const runtimeMock = chrome.runtime as { lastError: { message: string } | null };
+          runtimeMock.lastError = { message: 'The message port closed before a response was received.' };
+          callback(undefined);
+          runtimeMock.lastError = null;
+        }
+      }
+    );
+
+    const result = await runLoop('open grades');
+    expect(result.success).toBe(true);
+    expect(result.message).toMatch(/grades/i);
+    expect(result.message).toMatch(/opened/i);
+  });
+});
+
+// ── 11. Channel-closed on EXTRACT_PAGE = navigation success ──────────────────
+
+describe('channel-closed error on EXTRACT_PAGE is treated as navigation success', () => {
+  it('returns "Opened X" when the next extraction fails because the page is loading', async () => {
+    // Scenario: click Grades succeeds, but the page loads during the 300ms settle
+    // so the NEXT EXTRACT_PAGE hits a dead content script.
+    vi.mocked(chatComplete).mockResolvedValueOnce(
+      '{"tool":"click_element","params":{"index":1}}'
+    );
+
+    mockTabsQuery.mockImplementation((_: unknown, cb: (tabs: unknown[]) => void) => {
+      cb([{ id: MOCK_TAB_ID }]);
+    });
+
+    let callIdx = 0;
+    mockTabsSendMessage.mockImplementation(
+      (_tabId: number, _msg: Record<string, unknown>, callback: (r: unknown) => void) => {
+        callIdx++;
+        if (callIdx === 1) {
+          callback({ ok: true });                                        // PING
+        } else if (callIdx === 2) {
+          callback(pageData('https://lms.com/home', 'Home', [
+            { index: 1, tag: 'a', text: 'Grades', role: null, type: null },
+          ]));                                                           // EXTRACT step 0
+        } else if (callIdx === 3) {
+          callback({ success: true, message: 'Clicked Grades' });       // EXECUTE step 0
+        } else if (callIdx === 4) {
+          // EXTRACT step 1 — page is navigating, channel closed
+          const runtimeMock = chrome.runtime as { lastError: { message: string } | null };
+          runtimeMock.lastError = { message: 'Could not establish connection. Receiving end does not exist.' };
+          callback(undefined);
+          runtimeMock.lastError = null;
+        }
+      }
+    );
+
+    const result = await runLoop('go to grades');
+    expect(result.success).toBe(true);
+    expect(result.message).toMatch(/grades/i);
+    expect(result.message).toMatch(/opened/i);
+  });
+});

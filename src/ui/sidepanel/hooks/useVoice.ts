@@ -50,7 +50,11 @@ export function useVoice() {
     };
 
     rec.onerror = (event: SpeechRecognitionErrorEvent) => {
-      setError(`Speech error: ${event.error}`);
+      if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
+        setError('Microphone access needed. Allow microphone permission to use voice input.');
+      } else {
+        setError(`Speech error: ${event.error}`);
+      }
       setIsListening(false);
     };
 
@@ -67,5 +71,13 @@ export function useVoice() {
     setIsListening(false);
   }, []);
 
-  return { isListening, startListening, stopListening, transcript, error };
+  const toggleListening = useCallback(() => {
+    if (isListening) {
+      stopListening();
+    } else {
+      startListening();
+    }
+  }, [isListening, startListening, stopListening]);
+
+  return { isListening, startListening, stopListening, toggleListening, transcript, error };
 }

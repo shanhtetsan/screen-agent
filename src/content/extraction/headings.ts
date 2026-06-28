@@ -1,5 +1,5 @@
 import type { Heading } from '../../shared/types';
-import { isInsideChrome, getContentRoot } from './domTree';
+import { isInsideChrome, getContentRoot, walkAll } from './domTree';
 
 export function getXPath(el: Element): string {
   const parts: string[] = [];
@@ -55,6 +55,14 @@ let headingCacheRoot: Element | null = null;
 let headingCacheUrl: string = '';
 let headingCacheValue: Heading[] = [];
 
+// Exported only for test isolation — resets the module-level cache so consecutive
+// tests with the same content root and URL see fresh extraction results.
+export function _clearHeadingCache(): void {
+  headingCacheRoot = null;
+  headingCacheUrl = '';
+  headingCacheValue = [];
+}
+
 export function extractHeadings(): Heading[] {
   const root = getContentRoot();
   const url = location.href;
@@ -80,6 +88,18 @@ export function extractHeadings(): Heading[] {
     )
   )) {
     if (!seen.has(el)) { seen.add(el); candidates.push(el); }
+  }
+
+  // Path 3 (shadow DOM): querySelectorAll cannot cross shadow boundaries, so we
+  // use walkAll() to recursively pierce every open shadow root and collect any
+  // heading elements found there. The `seen` set prevents duplicates with Paths
+  // 1 and 2 (light DOM headings are already in `seen`).
+  const HEADING_TAG_RE = /^h[1-6]$/i;
+  for (const el of walkAll(document.body)) {
+    if (HEADING_TAG_RE.test(el.tagName) && !seen.has(el)) {
+      seen.add(el);
+      candidates.push(el);
+    }
   }
 
   for (const el of candidates) {

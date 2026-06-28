@@ -12,6 +12,13 @@ const STATUS_TEXT: Record<LoopStatus, string> = {
   done: '',
 };
 
+const PHASE_TEXT: Record<LoopStatus, string> = {
+  observing: 'Reading page…',
+  thinking: 'Thinking…',
+  acting: 'Acting on page…',
+  done: '',
+};
+
 export function useLoop() {
   const { announce } = useAnnounce();
 
@@ -21,6 +28,7 @@ export function useLoop() {
       if (state.loopStatus !== 'idle' || state.modelStatus !== 'ready') return;
 
       state.addMessage({ role: 'user', text: utterance });
+      state.clearTrace();
       announce(`Processing: ${utterance}`);
 
       let result;
@@ -28,11 +36,27 @@ export function useLoop() {
         result = await runLoop(utterance, {
           onStatus: (status: LoopStatus) => {
             useStore.getState().updateLoopStatus(status === 'done' ? 'idle' : status);
+            useStore.getState().setCurrentPhase(PHASE_TEXT[status] ?? '');
             const msg = STATUS_TEXT[status];
             if (msg) announce(msg);
           },
           onStep: (_step, _action, res) => {
             if (!res.success) announce(`Could not complete step: ${res.message}`);
+          },
+          onTraceStep: (traceStep) => {
+            useStore.getState().addTraceStep(traceStep);
+            if (traceStep.status === 'done') {
+              // Announce each successful step so BLV users hear real-time progress.
+              // Written directly to the announce region (bypasses SR-mode suppression
+              // in useAnnounce) so it works regardless of SR mode.
+              const region = document.getElementById('announce-region');
+              if (region) {
+                region.textContent = '';
+                requestAnimationFrame(() => {
+                  requestAnimationFrame(() => { region.textContent = traceStep.label; });
+                });
+              }
+            }
           },
         });
       } catch (err) {
@@ -43,15 +67,12 @@ export function useLoop() {
         };
       } finally {
         useStore.getState().updateLoopStatus('idle');
+        useStore.getState().setCurrentPhase('');
       }
 
       const { addMessage, srMode } = useStore.getState();
       addMessage({ role: 'assistant', text: result.message });
 
-      // TTS output — route based on SR mode:
-      // • Normal mode: chrome.tts speaks the answer
-      // • SR mode: write to assertive aria-live region; focus management
-      //   is handled by Chat component watching srMode + new assistant messages
       if (srMode) {
         writeAssertive(result.message);
       } else {

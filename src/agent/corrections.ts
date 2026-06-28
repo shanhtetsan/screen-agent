@@ -12,7 +12,7 @@ export const TEXT_FILL_TYPES = new Set([
 export const FILL_ROLES = new Set(['searchbox', 'textbox', 'combobox']);
 
 // Serialized element shape — ref is stripped before Chrome message transport.
-type SerializedElement = Pick<IndexedElement, 'index' | 'tag' | 'text' | 'type' | 'role'>;
+export type SerializedElement = Pick<IndexedElement, 'index' | 'tag' | 'text' | 'type' | 'role'>;
 
 /**
  * Returns true if the element's serialized metadata indicates it accepts typed
@@ -83,4 +83,46 @@ export function isIdenticalRepeat(
   if (lastIndex === undefined) return false;
 
   return lastIndex === currentIndex;
+}
+
+/**
+ * Returns true when the model clicks the same labeled element twice in a row
+ * (A→A), regardless of whether the first click succeeded.
+ *
+ * Key differences from isIdenticalRepeat:
+ *   - Label-based: catches repeats even when re-extraction renumbers indices.
+ *   - Success-agnostic: fires even when the previous click succeeded (opening a
+ *     dropdown is a success, but immediately re-clicking the same entry is not progress).
+ *   - Click-only: search/input_text repetition is valid (e.g. scroll then search again).
+ *   - A→A only: A→B→A (oscillation) is intentionally NOT checked. Wizard-style
+ *     flows legitimately repeat the same button label in different contexts (e.g.
+ *     "Next" after email → input_text → "Next" after password). Blocking those
+ *     would produce false failures during login or multi-step forms.
+ *
+ * Requires loop.ts to store `_clickLabel` in params when pushing click_element steps.
+ * Exported for unit tests.
+ */
+export function isUnproductiveRepeat(
+  history: AgentStep[],
+  action: AgentAction,
+  elements: SerializedElement[],
+): boolean {
+  if (action.tool !== 'click_element') return false;
+
+  const currentIdx = action.params.index as number | undefined;
+  if (currentIdx === undefined) return false;
+
+  // Resolve the label of the element the model is about to click.
+  const currentLabel = elements.find(e => e.index === currentIdx)?.text?.trim().toLowerCase() ?? '';
+  if (!currentLabel) return false;
+
+  // Only check: same label as the immediately preceding click (A→A).
+  // Two consecutive clicks on the same labeled element are never productive.
+  const last = history[history.length - 1];
+  if (last?.tool === 'click_element') {
+    const lastLabel = String(last.params._clickLabel ?? '').trim().toLowerCase();
+    if (lastLabel && lastLabel === currentLabel) return true;
+  }
+
+  return false;
 }

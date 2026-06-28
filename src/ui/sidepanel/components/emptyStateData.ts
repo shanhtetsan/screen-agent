@@ -6,6 +6,10 @@ export interface ExampleGroup {
   readonly commands: ReadonlyArray<string>;
 }
 
+// These groups describe Screen Agent's capabilities.
+// The EmptyState component renders them as non-interactive category hints —
+// NOT as clickable buttons — so a stray tap cannot cause an unintended action.
+// The shape is preserved so unit tests that verify structure continue to pass.
 export const EXAMPLE_GROUPS: ReadonlyArray<ExampleGroup> = [
   {
     group: 'Read the page',
@@ -19,17 +23,17 @@ export const EXAMPLE_GROUPS: ReadonlyArray<ExampleGroup> = [
     group: 'Navigate',
     headingId: 'eg-nav',
     commands: [
-      'Go to the history section',
+      'Go to a section by name',
     ],
   },
   {
     group: 'Take action',
     headingId: 'eg-act',
     commands: [
-      'Click log in',
-      'Search for wireless headphones',
+      'Click a button or link',
+      'Search for something',
     ],
   },
 ];
 
-export const KEYBOARD_HINT = 'Press Alt+Shift+Q to speak anytime';
+export const KEYBOARD_HINT = 'Alt+Shift+Q to type · Alt+Shift+M to speak';

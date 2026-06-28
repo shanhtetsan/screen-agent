@@ -1,7 +1,8 @@
-// Background service worker — dumb relay + keyboard command dispatcher.
+// Background service worker — dumb relay + keyboard command dispatcher +
+// universal SPA navigation detection.
 //
-// Rule: no business logic here. The service worker can sleep and wake between
-// events without losing state because all state lives in the sidepanel's store.
+// Rule: no agent business logic here. The service worker can sleep and wake
+// between events without losing state because all state lives in the sidepanel.
 
 // ── Toolbar click → open side panel ──────────────────────────────────────────
 chrome.action.onClicked.addListener((tab) => {
@@ -25,7 +26,7 @@ chrome.commands.onCommand.addListener((command) => {
 
   // These commands target the side panel UI — send as runtime broadcast.
   const panelCommands: Record<string, string> = {
-    'activate-voice': 'ACTIVATE_VOICE',
+    'open-mic': 'OPEN_MIC',
     'open-qna': 'OPEN_QNA',
     'toggle-sr-mode': 'TOGGLE_SR_MODE',
   };
@@ -47,6 +48,33 @@ chrome.commands.onCommand.addListener((command) => {
       }
     });
   }
+});
+
+// ── Universal SPA navigation detection ───────────────────────────────────────
+// Fires on ANY pushState/replaceState navigation on ANY site — React Router,
+// Vue Router, Next.js, Angular, Brightspace d2l, etc. Two PAGE_NAVIGATED
+// messages are broadcast per SPA nav:
+//   • 300 ms — after a short settle for the initial DOM commit
+//   • 1300 ms — after a longer settle for async web-component hydration
+// Both notifications are universal; no per-site gating.
+function broadcastPageNavigated(tabId: number, url: string): void {
+  const msg = { type: 'PAGE_NAVIGATED', url, tabId };
+  chrome.runtime.sendMessage(msg).catch(() => {});
+}
+
+chrome.webNavigation.onHistoryStateUpdated.addListener((details) => {
+  if (details.frameId !== 0) return; // main frame only, ignore sub-frames
+  const { tabId, url } = details;
+  setTimeout(() => broadcastPageNavigated(tabId, url), 300);
+  setTimeout(() => broadcastPageNavigated(tabId, url), 1300);
+});
+
+// Hard navigations: also notify after the page has fully loaded so the side
+// panel can refresh its view when the user follows a regular link.
+chrome.webNavigation.onCompleted.addListener((details) => {
+  if (details.frameId !== 0) return;
+  const { tabId, url } = details;
+  setTimeout(() => broadcastPageNavigated(tabId, url), 300);
 });
 
 // ── Message relay: side panel → active tab content script ────────────────────

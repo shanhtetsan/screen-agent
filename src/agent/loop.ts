@@ -3,7 +3,7 @@ import { parseAction } from './tools';
 import type { AgentAction } from './tools';
 import { getSystemPrompt, assembleUserPrompt } from './prompts';
 import { answerQuestion, findMatchingHeading, resolveDirectionalScroll } from './qa';
-import { findFillableCandidate, isIdenticalRepeat } from './corrections';
+import { findFillableCandidate, isIdenticalRepeat, isUnproductiveRepeat } from './corrections';
 import { checkDestructiveGate } from './safety';
 import { MessageType } from '../shared/messages';
 import type { ChromeMessage } from '../shared/messages';
@@ -13,6 +13,38 @@ import type { AgentStep, ToolResult, IndexedElement, Heading, Segment } from '..
 // Temporary diagnostic flag — flip to false once fill-selection bugs are resolved.
 const DEBUG = true;
 
+// ── Trace label derivation ─────────────────────────────────────────────────────
+// Produces a human-readable label for each completed ReAct step.
+// Called after historyParams is enriched with _clickLabel, so element text is available.
+
+function makeTraceLabel(tool: string, params: Record<string, unknown>, result: ToolResult): string {
+  switch (tool) {
+    case 'click_element': {
+      const label = String(params._clickLabel ?? `element ${params.index ?? ''}`).trim();
+      return result.success ? `Clicked ${label}` : `Could not click ${label}`;
+    }
+    case 'input_text':
+      return result.success ? 'Typed in field' : 'Could not type in field';
+    case 'search': {
+      const q = String(params.query ?? '');
+      const short = q.length > 28 ? q.slice(0, 28) + '…' : q;
+      return result.success ? `Searched for "${short}"` : 'Search failed';
+    }
+    case 'scroll':
+      return params.down ? 'Scrolled down' : 'Scrolled up';
+    default:
+      return result.success ? tool : `${tool} failed`;
+  }
+}
+
+// ── Diagnostic helpers (active when DEBUG=true) ────────────────────────────────
+// Answers five specific questions about the "go to grades" / multi-step-nav
+// failure mode. Each log line is prefixed with [diag:QN] for easy grepping.
+
+function diagLog(step: number, q: string, ...args: unknown[]): void {
+  if (DEBUG) console.log(`[ScreenAgent:diag:${q}] step=${step}`, ...args);
+}
+
 // ── Public types ───────────────────────────────────────────────────────────────
 
 export type LoopStatus = 'observing' | 'thinking' | 'acting' | 'done';
@@ -20,6 +52,7 @@ export type LoopStatus = 'observing' | 'thinking' | 'acting' | 'done';
 export interface LoopCallbacks {
   onStep?: (step: number, action: AgentAction, result: ToolResult) => void;
   onStatus?: (status: LoopStatus) => void;
+  onTraceStep?: (step: { label: string; status: 'done' | 'error' }) => void;
 }
 
 export interface LoopResult {
@@ -101,6 +134,10 @@ export async function runLoop(
   const history: AgentStep[] = [];
   let step = 0;
 
+  // Q3 settle-timing: track when the last action finished so we can measure
+  // the gap between action-end and the start of the next EXTRACT_PAGE.
+  let lastActionEndMs = 0;
+
   // Resolve the active tab and ensure the content script is present before
   // entering the loop. Both checks happen once — not repeated per step.
   let tabId: number;
@@ -119,9 +156,46 @@ export async function runLoop(
   while (step < MAX_LOOP_STEPS) {
     // ── 1. Observe: fresh DOM snapshot ────────────────────────────────────────
     callbacks.onStatus?.('observing');
-    const pageData = await sendToContentTab<PageDataSnapshot>(tabId, {
-      type: MessageType.EXTRACT_PAGE,
-    });
+    let pageData: PageDataSnapshot;
+    try {
+      pageData = await sendToContentTab<PageDataSnapshot>(tabId, {
+        type: MessageType.EXTRACT_PAGE,
+      });
+    } catch (err) {
+      // Page is navigating (loading new content). The prior click caused this.
+      const errText = String(err).toLowerCase();
+      const isChannelClosed =
+        errText.includes('receiving end does not exist') ||
+        errText.includes('message port closed') ||
+        errText.includes('port closed');
+      if (isChannelClosed) {
+        const lastStep = history[history.length - 1];
+        if (lastStep?.tool === 'click_element' && lastStep.result.success) {
+          const label = String(lastStep.params._clickLabel ?? 'element');
+          if (DEBUG) console.log(`[ScreenAgent:loop] EXTRACT_PAGE channel closed after click "${label}" — treating as navigation success`);
+          callbacks.onStatus?.('done');
+          return { success: true, message: `Opened ${label}.`, steps: step };
+        }
+      }
+      throw err;
+    }
+
+    // ── Q3: Settle timing — how long between last action-end and this extraction?
+    if (DEBUG && lastActionEndMs > 0) {
+      diagLog(step, 'Q3', `settle gap since last action-end: ${Date.now() - lastActionEndMs}ms`
+        + ` (loop SETTLE_DELAY_MS=${SETTLE_DELAY_MS} + prior click internal 200ms)`);
+    }
+
+    // ── Q1: Does "Grades" (or the dropdown target) appear in this step's list?
+    if (DEBUG) {
+      const labels = pageData.elements.map(e => `[${e.index}]"${e.text}"`);
+      diagLog(step, 'Q1', `element list (${pageData.elements.length} total):`, labels.join(' | '));
+      // Search for any element whose label contains "grades" (case-insensitive)
+      const gradesEl = pageData.elements.find(e => /grades/i.test(e.text));
+      diagLog(step, 'Q1', gradesEl
+        ? `"Grades" FOUND at index=${gradesEl.index} tag=<${gradesEl.tag}> label="${gradesEl.text}"`
+        : '"Grades" NOT in element list this step');
+    }
 
     // ── 1a. Navigation sentinel — URL change means a click caused a page load ──
     // The small model rarely emits done after navigation; detect it here instead.
@@ -135,6 +209,20 @@ export async function runLoop(
       return { success: true, message: `Navigated to ${label}.`, steps: step };
     }
     prevUrl = pageData.url;
+
+    // ── Q4: What history/context does the model see this step?
+    if (DEBUG) {
+      const histSlice = history.slice(-MAX_LOOP_STEPS);
+      if (histSlice.length === 0) {
+        diagLog(step, 'Q4', 'no history (first step)');
+      } else {
+        const histSummary = histSlice.map((h, i) =>
+          `  step${i + 1}: tool="${h.tool}" index=${(h.params as Record<string, unknown>).index ?? '—'}`
+          + ` success=${h.result.success} msg="${h.result.message}"`
+        ).join('\n');
+        diagLog(step, 'Q4', `history slice sent to model (${histSlice.length} entries):\n${histSummary}`);
+      }
+    }
 
     // ── 2. Think: assemble prompt and call LLM ────────────────────────────────
     callbacks.onStatus?.('thinking');
@@ -151,15 +239,51 @@ export async function runLoop(
       },
     ];
     const llmResponse = await chatComplete(messages);
+    console.log('[ScreenAgent] RAW LLM OUTPUT step', step, ':', JSON.stringify(llmResponse));
     const action = parseAction(llmResponse);
 
     if (DEBUG) {
       console.log(`[ScreenAgent:loop] Step ${step} — tool: "${action.tool}" params:`, action.params);
     }
 
+    // ── Q2: What did the model choose? Log tool + index + resolved label.
+    if (DEBUG) {
+      const chosenIdx = (action.params as Record<string, unknown>).index as number | undefined;
+      const resolvedEl = chosenIdx !== undefined
+        ? pageData.elements.find(e => e.index === chosenIdx)
+        : undefined;
+      diagLog(step, 'Q2',
+        `model chose tool="${action.tool}"`,
+        chosenIdx !== undefined ? `index=${chosenIdx}` : '',
+        resolvedEl ? `label="${resolvedEl.text}" tag=<${resolvedEl.tag}>` : '(index not in element list)',
+      );
+    }
+
+    // ── Q5: Repeat-guard analysis — is it index-based and does "success" blind it?
+    if (DEBUG) {
+      const last = history[history.length - 1];
+      if (!last) {
+        diagLog(step, 'Q5', 'guard: N/A (no prior step)');
+      } else {
+        const lastIdx = typeof last.params.index === 'number' ? last.params.index : undefined;
+        const curIdx = (action.params as Record<string, unknown>).index as number | undefined;
+        const sameIdx = lastIdx !== undefined && curIdx !== undefined && lastIdx === curIdx;
+        const sameTool = last.tool === action.tool;
+        const lastFailed = !last.result.success;
+        diagLog(step, 'Q5',
+          `guard check: lastTool="${last.tool}" lastIdx=${lastIdx} lastSuccess=${last.result.success}`,
+          `| curTool="${action.tool}" curIdx=${curIdx}`,
+          `| sameTool=${sameTool} sameIdx=${sameIdx} lastFailed=${lastFailed}`,
+          `| guard FIRES=${sameTool && sameIdx && lastFailed}`,
+          lastFailed ? '' : '← guard SKIPPED because last action SUCCEEDED (only fires on failures)',
+        );
+      }
+    }
+
     // ── 3a. Terminal: Q&A — answered by QA module, not content script ─────────
     if (action.tool === 'answer_question') {
       const answer = await answerQuestion(action.params.question, pageData);
+      callbacks.onTraceStep?.({ label: 'Found answer', status: 'done' });
       callbacks.onStep?.(step, action, { success: true, message: answer });
       callbacks.onStatus?.('done');
       return { success: true, message: answer, steps: step };
@@ -202,6 +326,10 @@ export async function runLoop(
           message: `I couldn't find a section called "${target}" on this page.`,
         };
       }
+      const navTraceLabel = navResult.success
+        ? `Navigated to "${target}"`
+        : `Could not find "${target}"`;
+      callbacks.onTraceStep?.({ label: navTraceLabel, status: navResult.success ? 'done' : 'error' });
       callbacks.onStep?.(step, action, navResult);
       callbacks.onStatus?.('done');
       return { success: navResult.success, message: navResult.message, steps: step };
@@ -239,6 +367,42 @@ export async function runLoop(
       };
     }
 
+    // ── 3c². Guard: block unproductive click repeats (label-based, success-agnostic)
+    // Catches: same-label back-to-back (A→A).
+    // Uses _clickLabel stored in history params — stable across index renumbering.
+    if (isUnproductiveRepeat(history, action, pageData.elements)) {
+      const idx = (action.params as Record<string, unknown>).index as number | undefined;
+      const blockedLabel = idx !== undefined
+        ? (pageData.elements.find(e => e.index === idx)?.text ?? action.tool)
+        : action.tool;
+      if (DEBUG) {
+        console.log(
+          `[ScreenAgent:loop] Blocked unproductive repeat: "${blockedLabel}" appeared in recent history — stopping`,
+        );
+      }
+
+      // If the last SUCCESSFUL click's label appears in the task text, the guard
+      // fired because the model tried to re-click a target it had already reached
+      // (e.g. Grades page loaded, Grades nav-link still visible, model picks it again).
+      // That means the goal was already achieved — report success, not failure.
+      const lastStep = history[history.length - 1];
+      const lastClickLabel = String(lastStep?.params._clickLabel ?? '');
+      const targetReached =
+        lastStep?.tool === 'click_element' &&
+        lastStep.result.success &&
+        lastClickLabel.length > 0 &&
+        task.toLowerCase().includes(lastClickLabel.toLowerCase());
+
+      callbacks.onStatus?.('done');
+      return targetReached
+        ? { success: true, message: `Opened ${lastClickLabel}.`, steps: step }
+        : {
+            success: false,
+            message: `Couldn't complete "${task}" — the model kept choosing "${action.tool}". Try rephrasing.`,
+            steps: step,
+          };
+    }
+
     // ── 3d. Destructive-label gate — block clicks on dangerous labels unless
     //        the user's utterance explicitly named the destructive word. ─────────
     if (action.tool === 'click_element') {
@@ -260,11 +424,36 @@ export async function runLoop(
 
     // ── 4. Act: execute DOM action via content script ─────────────────────────
     callbacks.onStatus?.('acting');
-    let result = await sendToContentTab<ToolResult>(tabId, {
-      type: MessageType.EXECUTE_ACTION,
-      tool: action.tool,
-      params: action.params as Record<string, unknown>,
-    });
+    let result: ToolResult;
+    try {
+      result = await sendToContentTab<ToolResult>(tabId, {
+        type: MessageType.EXECUTE_ACTION,
+        tool: action.tool,
+        params: action.params as Record<string, unknown>,
+      });
+    } catch (err) {
+      // When a click causes a full page navigation, Chrome closes the message
+      // channel before the content script can respond. Detect this by the error
+      // text and treat it as a successful open, not a hard error.
+      const errText = String(err).toLowerCase();
+      const isChannelClosed =
+        errText.includes('receiving end does not exist') ||
+        errText.includes('message port closed') ||
+        errText.includes('port closed');
+      if (action.tool === 'click_element' && isChannelClosed) {
+        const clickIdx = (action.params as Record<string, unknown>).index as number | undefined;
+        const clickedEl = clickIdx !== undefined
+          ? pageData.elements.find(e => e.index === clickIdx)
+          : undefined;
+        const openedLabel = clickedEl?.text || 'element';
+        if (DEBUG) {
+          console.log(`[ScreenAgent:loop] Channel closed on click "${openedLabel}" — treating as navigation success`);
+        }
+        callbacks.onStatus?.('done');
+        return { success: true, message: `Opened ${openedLabel}.`, steps: step };
+      }
+      throw err;
+    }
 
     // ── 4a. Auto-correct: wrong index for a fill/search action (CHANGE 3) ─────
     // When the model picks a non-fillable element (button, link, etc.) for a
@@ -298,8 +487,27 @@ export async function runLoop(
       }
     }
 
+    // Q3: stamp when this action finished (before the settle delay).
+    lastActionEndMs = Date.now();
+
     callbacks.onStep?.(step, action, result);
-    history.push({ tool: action.tool, params: action.params as Record<string, unknown>, result });
+
+    // Enrich click params with _clickLabel so isUnproductiveRepeat can compare labels
+    // across re-extractions where indices change but element text stays stable.
+    const historyParams: Record<string, unknown> = { ...action.params as Record<string, unknown> };
+    if (action.tool === 'click_element') {
+      const clickIdx = historyParams.index as number | undefined;
+      const clickedEl = clickIdx !== undefined ? pageData.elements.find(e => e.index === clickIdx) : undefined;
+      if (clickedEl) historyParams._clickLabel = clickedEl.text;
+    }
+
+    // Emit trace step AFTER enriching params so _clickLabel is available for labels.
+    callbacks.onTraceStep?.({
+      label: makeTraceLabel(action.tool, historyParams, result),
+      status: result.success ? 'done' : 'error',
+    });
+
+    history.push({ tool: action.tool, params: historyParams, result });
 
     // Successful search fills + submits, which always navigates.
     // The URL sentinel will catch the navigation on the next iteration, but we

@@ -1,26 +1,19 @@
 import React, { useEffect, useRef } from 'react';
 import { useStore } from '../store';
-import { useLoop } from '../hooks/useLoop';
 import EmptyState from './EmptyState';
-
-const STATUS_LABEL: Record<string, string> = {
-  observing: 'Reading page…',
-  thinking: 'Thinking…',
-  acting: 'Acting on page…',
-};
+import TracePanel from './TracePanel';
 
 export default function Chat(): React.ReactElement {
   const messages = useStore((s) => s.messages);
-  const loopStatus = useStore((s) => s.loopStatus);
   const srMode = useStore((s) => s.srMode);
-  const { submit } = useLoop();
+  const traceSteps = useStore((s) => s.traceSteps);
+  const currentPhase = useStore((s) => s.currentPhase);
   const bottomRef = useRef<HTMLDivElement>(null);
-  // Ref to the latest assistant message bubble — focused in SR mode for virtual-cursor handoff
   const latestAssistantRef = useRef<HTMLLIElement | null>(null);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages.length, loopStatus]);
+  }, [messages.length, traceSteps.length, currentPhase]);
 
   // SR mode: move focus to the latest assistant bubble so JAWS/NVDA/VoiceOver
   // picks it up via their virtual cursor after the assertive-region announcement.
@@ -28,18 +21,17 @@ export default function Chat(): React.ReactElement {
     if (!srMode) return;
     const last = messages[messages.length - 1];
     if (last?.role !== 'assistant') return;
-    // Brief delay — let the DOM paint and aria-live announcement fire first
     const id = setTimeout(() => {
       latestAssistantRef.current?.focus();
     }, 100);
     return () => clearTimeout(id);
   }, [messages.length, srMode]);
 
-  const statusLabel = STATUS_LABEL[loopStatus] ?? '';
+  const showTrace = traceSteps.length > 0 || !!currentPhase;
 
   return (
-    <div className="flex flex-col flex-1 overflow-y-auto p-3 gap-3 min-h-0">
-      {/* Polite status region — status messages for non-SR users' screen readers */}
+    <div className="flex flex-col flex-1 overflow-y-auto px-3 py-3 gap-3 min-h-0">
+      {/* Polite aria-live region — status + trace step announcements */}
       <div
         id="announce-region"
         role="status"
@@ -48,7 +40,7 @@ export default function Chat(): React.ReactElement {
         className="sr-only"
       />
 
-      {/* Assertive answer region — SR mode delivers final answers here */}
+      {/* Assertive region — final answers in SR mode */}
       <div
         id="assertive-region"
         role="alert"
@@ -58,10 +50,13 @@ export default function Chat(): React.ReactElement {
       />
 
       {messages.length === 0 ? (
-        /* Welcome / empty state — disappears after first message */
-        <EmptyState onSubmit={submit} />
+        <EmptyState />
       ) : (
-        <ul role="log" aria-label="Conversation" className="flex flex-col gap-3 list-none p-0 m-0">
+        <ul
+          role="log"
+          aria-label="Conversation"
+          className="flex flex-col gap-2.5 list-none p-0 m-0"
+        >
           {messages.map((msg, i) => {
             const isLatestAssistant =
               msg.role === 'assistant' && i === messages.length - 1;
@@ -77,8 +72,8 @@ export default function Chat(): React.ReactElement {
                 }
                 className={
                   msg.role === 'user'
-                    ? 'self-end max-w-[85%] rounded-2xl rounded-br-sm px-3 py-2 bg-blue-700 text-white text-sm'
-                    : 'self-start max-w-[85%] rounded-2xl rounded-bl-sm px-3 py-2 bg-gray-700 text-gray-100 text-sm'
+                    ? 'self-end max-w-[85%] rounded-2xl rounded-br-sm px-3.5 py-2.5 bg-green-700/80 text-white text-sm leading-snug shadow-sm'
+                    : 'self-start max-w-[85%] rounded-2xl rounded-bl-sm px-3.5 py-2.5 bg-gray-700/80 text-gray-100 text-sm leading-snug shadow-sm'
                 }
               >
                 {msg.text}
@@ -88,13 +83,9 @@ export default function Chat(): React.ReactElement {
         </ul>
       )}
 
-      {statusLabel && (
-        <p
-          aria-live="polite"
-          className="self-start text-xs text-green-400 italic animate-pulse"
-        >
-          {statusLabel}
-        </p>
+      {/* Agent trace — visible while working and after completion until next run */}
+      {showTrace && (
+        <TracePanel steps={traceSteps} currentPhase={currentPhase} />
       )}
 
       <div ref={bottomRef} />

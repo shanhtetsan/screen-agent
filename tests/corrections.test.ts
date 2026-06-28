@@ -6,7 +6,7 @@
  */
 
 import { describe, it, expect } from 'vitest';
-import { isFillableByMetadata, findFillableCandidate, isIdenticalRepeat } from '../src/agent/corrections';
+import { isFillableByMetadata, findFillableCandidate, isIdenticalRepeat, isUnproductiveRepeat } from '../src/agent/corrections';
 import type { AgentStep } from '../src/shared/types';
 import type { AgentAction } from '../src/agent/tools';
 
@@ -213,5 +213,99 @@ describe('isIdenticalRepeat — CHANGE 4 repeat guard', () => {
     const failedSearch = failedStep('search', 28);
     const repeatedAction: AgentAction = { tool: 'search', params: { index: 28, query: 'arsenal highlights' } };
     expect(isIdenticalRepeat(failedSearch, repeatedAction)).toBe(true);
+  });
+});
+
+// ── isUnproductiveRepeat ───────────────────────────────────────────────────────
+
+function clickStep(label: string, index: number, success = true): AgentStep {
+  return {
+    tool: 'click_element',
+    params: { index, _clickLabel: label },
+    result: { success, message: success ? `Clicked "${label}"` : 'Failed' },
+  };
+}
+
+function mkEl(index: number, text: string) {
+  return { index, tag: 'button', text, type: null, role: null };
+}
+
+describe('isUnproductiveRepeat — label-based productive-repeat guard', () => {
+  it('blocks same-label back-to-back clicks (both succeeded)', () => {
+    const history = [clickStep('Tools', 11, true)];
+    const action: AgentAction = { tool: 'click_element', params: { index: 10 } };
+    // Note: different index (re-extraction renumbered) but same label
+    expect(isUnproductiveRepeat(history, action, [mkEl(10, 'Tools')])).toBe(true);
+  });
+
+  it('blocks same-label back-to-back clicks even when prior click failed', () => {
+    const history = [clickStep('Tools', 5, false)];
+    const action: AgentAction = { tool: 'click_element', params: { index: 5 } };
+    expect(isUnproductiveRepeat(history, action, [mkEl(5, 'Tools')])).toBe(true);
+  });
+
+  it('allows two different labels (Assessment → Grades)', () => {
+    const history = [clickStep('Assessment', 2, true)];
+    const action: AgentAction = { tool: 'click_element', params: { index: 7 } };
+    expect(isUnproductiveRepeat(history, action, [mkEl(7, 'Grades')])).toBe(false);
+  });
+
+  it('does NOT block A→B→A (oscillation check removed to prevent false positives in wizard flows)', () => {
+    // e.g. "Next" (step 0) → "BMCC Resources" (step 1) → "Next" (step 2)
+    // Removing A→B→A because wizard flows legitimately repeat the same button label
+    // ("Next", "Submit") at different stages with other actions in between.
+    const history = [clickStep('Tools', 5, true), clickStep('BMCC Resources', 3, true)];
+    const action: AgentAction = { tool: 'click_element', params: { index: 11 } };
+    expect(isUnproductiveRepeat(history, action, [mkEl(11, 'Tools')])).toBe(false);
+  });
+
+  it('does not block wizard Next→input_text→Next pattern (login form)', () => {
+    // Simulates: click "Next" → input_text password → click "Next" again.
+    // The second "Next" is a different wizard step; blocking it causes false failure.
+    const history = [
+      clickStep('Next', 3, true),                                         // step 0: after email
+      { tool: 'input_text', params: { index: 4, text: 'password123' }, result: { success: true, message: 'Typed text' } },
+    ];
+    const action: AgentAction = { tool: 'click_element', params: { index: 3 } }; // "Next" again
+    expect(isUnproductiveRepeat(history, action, [mkEl(3, 'Next')])).toBe(false);
+  });
+
+  it('is label-based: catches repeat even when index changes between extractions', () => {
+    // "Tools" was index 11 last step, now re-extraction renumbered it to index 10
+    const history = [clickStep('Tools', 11, true)];
+    const action: AgentAction = { tool: 'click_element', params: { index: 10 } };
+    expect(isUnproductiveRepeat(history, action, [mkEl(10, 'Tools')])).toBe(true);
+  });
+
+  it('does not block non-click tools (search may legitimately run twice)', () => {
+    const history = [clickStep('Tools', 5, true)];
+    const action: AgentAction = { tool: 'search', params: { index: 1, query: 'grades' } };
+    expect(isUnproductiveRepeat(history, action, [mkEl(1, 'Search')])).toBe(false);
+  });
+
+  it('returns false when history is empty', () => {
+    const action: AgentAction = { tool: 'click_element', params: { index: 1 } };
+    expect(isUnproductiveRepeat([], action, [mkEl(1, 'Menu')])).toBe(false);
+  });
+
+  it('returns false for single-step history with a different previous label', () => {
+    const history = [clickStep('Assessment', 2, true)];
+    const action: AgentAction = { tool: 'click_element', params: { index: 5 } };
+    expect(isUnproductiveRepeat(history, action, [mkEl(5, 'BMCC Resources')])).toBe(false);
+  });
+
+  it('does not fire for A→B→C even if A appeared earlier', () => {
+    // Three different labels in sequence — only the last two are checked
+    const history = [clickStep('Assessment', 1, true), clickStep('Tools', 2, true)];
+    const action: AgentAction = { tool: 'click_element', params: { index: 3 } };
+    // "Grades" is new — should not be blocked
+    expect(isUnproductiveRepeat(history, action, [mkEl(3, 'Grades')])).toBe(false);
+  });
+
+  it('comparison is case-insensitive', () => {
+    // "TOOLS" in history, "Tools" as the current target label
+    const history = [clickStep('TOOLS', 5, true)];
+    const action: AgentAction = { tool: 'click_element', params: { index: 5 } };
+    expect(isUnproductiveRepeat(history, action, [mkEl(5, 'Tools')])).toBe(true);
   });
 });

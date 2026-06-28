@@ -1,26 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { useStore } from '../store';
 import { useAnnounce } from '../hooks/useAnnounce';
+import { useMicPermission, type PermState } from '../hooks/useMicPermission';
 import * as tts from '../tts';
-
-// ── Mic permission ────────────────────────────────────────────────────────────
-
-type PermState = 'granted' | 'denied' | 'prompt' | 'unknown';
-
-function useMicPermission(): PermState {
-  const [perm, setPerm] = useState<PermState>('unknown');
-  useEffect(() => {
-    if (!navigator.permissions) return;
-    navigator.permissions
-      .query({ name: 'microphone' as PermissionName })
-      .then((status) => {
-        setPerm(status.state as PermState);
-        status.addEventListener('change', () => setPerm(status.state as PermState));
-      })
-      .catch(() => setPerm('unknown'));
-  }, []);
-  return perm;
-}
 
 // ── Status dot ────────────────────────────────────────────────────────────────
 
@@ -295,7 +277,7 @@ export default function Toolbar(): React.ReactElement {
             aria-valuemax={2.5}
             aria-valuenow={ttsRate}
             aria-valuetext={`${ttsRate.toFixed(1)} times normal`}
-            className="flex-1 accent-violet-500 disabled:opacity-40 min-w-0"
+            className="flex-1 accent-[#185FA5] disabled:opacity-40 min-w-0"
           />
           <span
             className="text-[10px] text-gray-300 w-7 text-right tabular-nums flex-none"

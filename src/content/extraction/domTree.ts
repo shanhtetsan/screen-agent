@@ -98,6 +98,20 @@ export function isInteractiveElement(el: Element): boolean {
   return false;
 }
 
+// Universal shadow-piercing walk — matches the walkAll() pattern from page-agent
+// and the old content.js. Yields every element reachable from `root`, recursing
+// into every OPEN shadow root encountered. Used by all three extraction passes so
+// they all benefit from shadow DOM piercing without duplicating the traversal.
+export function* walkAll(root: Node): Generator<Element> {
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
+  let node = walker.nextNode() as Element | null;
+  while (node) {
+    yield node;
+    if (node.shadowRoot) yield* walkAll(node.shadowRoot);
+    node = walker.nextNode() as Element | null;
+  }
+}
+
 export function getContentRoot(): Element {
   const selectors = [
     // div.mw-parser-output is the clean article body on Wikipedia/MediaWiki.

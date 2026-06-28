@@ -4,7 +4,8 @@
   "description": "Local, voice-first conversational web navigation for blind and low-vision users.",
   "type": "module",
   "scripts": {
-    "build": "vite build && vite build --config vite.content.config.js",
+    "icons": "node scripts/generate-icons.mjs",
+    "build": "node scripts/generate-icons.mjs && vite build && vite build --config vite.content.config.js",
     "dev": "vite build --watch && vite build --config vite.content.config.js --watch",
     "test": "vitest run",
     "test:watch": "vitest",
@@ -14,6 +15,7 @@
   },
   "dependencies": {
     "@mlc-ai/web-llm": "^0.2.78",
+    "jsonrepair": "^3.14.1",
     "react": "^19.2.7",
     "react-dom": "^19.2.7",
     "zod": "^4.4.3",

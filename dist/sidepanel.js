@@ -29545,6 +29545,8 @@ var useStore = create((set, get) => ({
 	modelProgress: 0,
 	srMode: false,
 	ttsRate: getRate(),
+	traceSteps: [],
+	currentPhase: "",
 	addMessage: (msg) => set((state) => ({ messages: [...state.messages, {
 		...msg,
 		id: crypto.randomUUID()
@@ -29561,8 +29563,403 @@ var useStore = create((set, get) => ({
 	setTTSRate: (rate) => {
 		saveRate(rate);
 		set({ ttsRate: rate });
-	}
+	},
+	addTraceStep: (step) => set((state) => ({ traceSteps: [...state.traceSteps, {
+		...step,
+		id: crypto.randomUUID()
+	}] })),
+	clearTrace: () => set({
+		traceSteps: [],
+		currentPhase: ""
+	}),
+	setCurrentPhase: (currentPhase) => set({ currentPhase })
 }));
+//#endregion
+//#region src/shared/messages.ts
+var MessageType = {
+	PING: "PING",
+	EXTRACT_PAGE: "EXTRACT_PAGE",
+	EXECUTE_ACTION: "EXECUTE_ACTION",
+	GET_STATE: "GET_STATE",
+	SCROLL_TO_ELEMENT: "SCROLL_TO_ELEMENT",
+	PAGE_NAVIGATED: "PAGE_NAVIGATED"
+};
+//#endregion
+//#region node_modules/react/cjs/react-jsx-runtime.production.js
+/**
+* @license React
+* react-jsx-runtime.production.js
+*
+* Copyright (c) Meta Platforms, Inc. and affiliates.
+*
+* This source code is licensed under the MIT license found in the
+* LICENSE file in the root directory of this source tree.
+*/
+var require_react_jsx_runtime_production = /* @__PURE__ */ __commonJSMin(((exports) => {
+	var REACT_ELEMENT_TYPE = Symbol.for("react.transitional.element");
+	function jsxProd(type, config, maybeKey) {
+		var key = null;
+		void 0 !== maybeKey && (key = "" + maybeKey);
+		void 0 !== config.key && (key = "" + config.key);
+		if ("key" in config) {
+			maybeKey = {};
+			for (var propName in config) "key" !== propName && (maybeKey[propName] = config[propName]);
+		} else maybeKey = config;
+		config = maybeKey.ref;
+		return {
+			$$typeof: REACT_ELEMENT_TYPE,
+			type,
+			key,
+			ref: void 0 !== config ? config : null,
+			props: maybeKey
+		};
+	}
+	exports.jsx = jsxProd;
+	exports.jsxs = jsxProd;
+}));
+//#endregion
+//#region src/ui/sidepanel/components/Logo.tsx
+var import_jsx_runtime = (/* @__PURE__ */ __commonJSMin(((exports, module) => {
+	module.exports = require_react_jsx_runtime_production();
+})))();
+function Logo({ size = 24, className = "" }) {
+	return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("svg", {
+		xmlns: "http://www.w3.org/2000/svg",
+		viewBox: "0 0 64 64",
+		width: size,
+		height: size,
+		className,
+		"aria-hidden": "true",
+		focusable: "false",
+		children: [
+			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("rect", {
+				width: "64",
+				height: "64",
+				rx: "12",
+				fill: "#185FA5"
+			}),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("circle", {
+				cx: "32",
+				cy: "20",
+				r: "3.6",
+				fill: "white"
+			}),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", {
+				d: "M20 27h24 M32 25v13 M32 38l-6 9 M32 38l6 9",
+				fill: "none",
+				stroke: "white",
+				strokeWidth: "3.2",
+				strokeLinecap: "round"
+			})
+		]
+	});
+}
+//#endregion
+//#region src/ui/sidepanel/components/Header.tsx
+function Header() {
+	const modelStatus = useStore((s) => s.modelStatus);
+	const loopStatus = useStore((s) => s.loopStatus);
+	const isBusy = loopStatus === "observing" || loopStatus === "thinking" || loopStatus === "acting";
+	const statusLabel = modelStatus === "error" ? "Error" : modelStatus === "loading" ? "Loading…" : isBusy ? "Working" : "Ready";
+	const dotCls = modelStatus === "error" ? "bg-red-400" : isBusy ? "bg-amber-400 animate-pulse" : modelStatus === "loading" ? "bg-gray-400 animate-pulse" : "bg-green-400";
+	const labelCls = modelStatus === "error" ? "text-red-400" : isBusy ? "text-amber-400" : modelStatus === "loading" ? "text-gray-400" : "text-green-400";
+	return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("header", {
+		className: "flex items-center gap-2.5 px-3 py-2.5 border-b border-gray-700/60 bg-gray-900 flex-none select-none",
+		role: "banner",
+		children: [
+			/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Logo, {
+				size: 22,
+				className: "flex-none"
+			}),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("h1", {
+				className: "text-sm font-semibold text-white tracking-tight flex-1",
+				children: "Screen Agent"
+			}),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+				className: "flex items-center gap-1.5 flex-none",
+				"aria-live": "polite",
+				"aria-atomic": "true",
+				"aria-label": `Status: ${statusLabel}`,
+				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+					"aria-hidden": "true",
+					className: `inline-block w-2 h-2 rounded-full flex-none ${dotCls}`
+				}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+					className: `text-xs font-medium tabular-nums ${labelCls}`,
+					"aria-hidden": "true",
+					children: statusLabel
+				})]
+			})
+		]
+	});
+}
+//#endregion
+//#region src/ui/sidepanel/components/HintIcons.tsx
+var BASE = {
+	viewBox: "0 0 24 24",
+	width: 18,
+	height: 18,
+	fill: "none",
+	stroke: "currentColor",
+	strokeWidth: "1.75",
+	strokeLinecap: "round",
+	strokeLinejoin: "round",
+	"aria-hidden": true,
+	focusable: false
+};
+function IconBook() {
+	return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("svg", {
+		...BASE,
+		children: [
+			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", { d: "M19 4v16H7a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h12z" }),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", { d: "M19 16H7a2 2 0 0 0-2 2" }),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", { d: "M9 8h6" })
+		]
+	});
+}
+function IconCompass() {
+	return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("svg", {
+		...BASE,
+		children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("circle", {
+			cx: "12",
+			cy: "12",
+			r: "9"
+		}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", {
+			d: "M16.24 7.76l-2.12 6.36-6.36 2.12 2.12-6.36z",
+			fill: "currentColor",
+			stroke: "none"
+		})]
+	});
+}
+function IconClick() {
+	return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("svg", {
+		viewBox: "0 0 24 24",
+		width: 18,
+		height: 18,
+		fill: "currentColor",
+		"aria-hidden": "true",
+		focusable: "false",
+		children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", { d: "M5 3L5 17L9 13L12 21L14 20L10.5 13L16 13Z" })
+	});
+}
+//#endregion
+//#region src/ui/sidepanel/components/EmptyState.tsx
+var CATEGORIES = [
+	{
+		Icon: IconBook,
+		label: "Read",
+		detail: "summarize or read any part aloud"
+	},
+	{
+		Icon: IconCompass,
+		label: "Navigate",
+		detail: "jump to any section or page"
+	},
+	{
+		Icon: IconClick,
+		label: "Act",
+		detail: "click, search, or fill anything"
+	}
+];
+function EmptyState() {
+	return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", {
+		"aria-label": "Getting started with Screen Agent",
+		className: "flex flex-col items-center gap-7 px-4 pt-8 pb-6 w-full",
+		children: [
+			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+				className: "flex flex-col items-center gap-3 text-center",
+				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Logo, { size: 52 }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+					className: "text-gray-300 text-sm leading-snug max-w-[220px]",
+					children: "Control and read any page by voice or text"
+				})]
+			}),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("ul", {
+				className: "w-full flex flex-col gap-2 list-none p-0 m-0",
+				"aria-label": "What Screen Agent can do",
+				children: CATEGORIES.map(({ Icon, label, detail }) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("li", {
+					className: "flex items-center gap-3 px-3 py-2.5 rounded-lg bg-gray-800/50 border border-gray-700/50",
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+						className: "flex-none text-green-400 w-5 flex items-center justify-center",
+						children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Icon, {})
+					}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "flex flex-col gap-0.5 min-w-0",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+							className: "text-sm font-medium text-gray-100",
+							children: label
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+							className: "text-xs text-gray-400 leading-tight",
+							children: detail
+						})]
+					})]
+				}, label))
+			}),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
+				className: "text-[11px] text-gray-500 text-center leading-relaxed",
+				"aria-label": "Keyboard shortcuts: Alt Shift Q to type, Alt Shift M to speak",
+				children: [
+					/* @__PURE__ */ (0, import_jsx_runtime.jsx)("kbd", {
+						"aria-hidden": "true",
+						className: "px-1.5 py-0.5 mx-0.5 rounded bg-gray-800 border border-gray-600 text-gray-300 font-mono text-[10px]",
+						children: "Alt+Shift+Q"
+					}),
+					" to type · ",
+					/* @__PURE__ */ (0, import_jsx_runtime.jsx)("kbd", {
+						"aria-hidden": "true",
+						className: "px-1.5 py-0.5 mx-0.5 rounded bg-gray-800 border border-gray-600 text-gray-300 font-mono text-[10px]",
+						children: "Alt+Shift+M"
+					}),
+					" to speak"
+				]
+			})
+		]
+	});
+}
+//#endregion
+//#region src/ui/sidepanel/components/TracePanel.tsx
+var STATUS_ICON = {
+	done: "✓",
+	error: "✗"
+};
+var STATUS_CLS = {
+	done: "text-green-400",
+	error: "text-red-400"
+};
+var STEP_ROW_CLS = {
+	done: "text-gray-200",
+	error: "text-red-300"
+};
+function TracePanel({ steps, currentPhase }) {
+	if (steps.length === 0 && !currentPhase) return null;
+	return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+		className: "mx-0.5 rounded-xl border border-gray-700/70 bg-gray-800/60 overflow-hidden",
+		"aria-label": "Agent trace",
+		children: [
+			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+				className: "flex items-center gap-1.5 px-3 py-2 border-b border-gray-700/40",
+				children: [
+					/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+						"aria-hidden": "true",
+						className: "text-gray-500 text-[10px]",
+						children: "◈"
+					}),
+					/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+						className: "text-[10px] font-semibold text-gray-400 uppercase tracking-widest",
+						children: "Agent steps"
+					}),
+					steps.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+						className: "ml-auto text-[10px] text-gray-500 tabular-nums",
+						children: [
+							steps.length,
+							" step",
+							steps.length !== 1 ? "s" : ""
+						]
+					})
+				]
+			}),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("ol", {
+				role: "log",
+				"aria-live": "polite",
+				"aria-relevant": "additions",
+				"aria-label": "Completed agent steps",
+				className: "flex flex-col divide-y divide-gray-700/30 list-none p-0 m-0",
+				children: steps.map((s) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("li", {
+					className: `flex items-center gap-2.5 px-3 py-2 ${STEP_ROW_CLS[s.status]}`,
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+						"aria-hidden": "true",
+						className: `flex-none text-xs font-bold w-3 text-center ${STATUS_CLS[s.status]}`,
+						children: STATUS_ICON[s.status]
+					}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+						className: "text-xs flex-1 leading-tight",
+						children: s.label
+					})]
+				}, s.id))
+			}),
+			currentPhase && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+				className: "flex items-center gap-2.5 px-3 py-2 border-t border-gray-700/40",
+				role: "status",
+				"aria-live": "polite",
+				"aria-atomic": "true",
+				"aria-label": currentPhase,
+				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+					"aria-hidden": "true",
+					className: "flex gap-0.5 flex-none",
+					children: [
+						/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "w-1 h-1 rounded-full bg-amber-400 animate-bounce [animation-delay:0ms]" }),
+						/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "w-1 h-1 rounded-full bg-amber-400 animate-bounce [animation-delay:100ms]" }),
+						/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "w-1 h-1 rounded-full bg-amber-400 animate-bounce [animation-delay:200ms]" })
+					]
+				}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+					className: "text-xs text-amber-300 italic",
+					children: currentPhase
+				})]
+			})
+		]
+	});
+}
+//#endregion
+//#region src/ui/sidepanel/components/Chat.tsx
+function Chat() {
+	const messages = useStore((s) => s.messages);
+	const srMode = useStore((s) => s.srMode);
+	const traceSteps = useStore((s) => s.traceSteps);
+	const currentPhase = useStore((s) => s.currentPhase);
+	const bottomRef = (0, import_react.useRef)(null);
+	const latestAssistantRef = (0, import_react.useRef)(null);
+	(0, import_react.useEffect)(() => {
+		bottomRef.current?.scrollIntoView({ behavior: "smooth" });
+	}, [
+		messages.length,
+		traceSteps.length,
+		currentPhase
+	]);
+	(0, import_react.useEffect)(() => {
+		if (!srMode) return;
+		if (messages[messages.length - 1]?.role !== "assistant") return;
+		const id = setTimeout(() => {
+			latestAssistantRef.current?.focus();
+		}, 100);
+		return () => clearTimeout(id);
+	}, [messages.length, srMode]);
+	const showTrace = traceSteps.length > 0 || !!currentPhase;
+	return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+		className: "flex flex-col flex-1 overflow-y-auto px-3 py-3 gap-3 min-h-0",
+		children: [
+			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+				id: "announce-region",
+				role: "status",
+				"aria-live": "polite",
+				"aria-atomic": "true",
+				className: "sr-only"
+			}),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+				id: "assertive-region",
+				role: "alert",
+				"aria-live": "assertive",
+				"aria-atomic": "true",
+				className: "sr-only"
+			}),
+			messages.length === 0 ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(EmptyState, {}) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ul", {
+				role: "log",
+				"aria-label": "Conversation",
+				className: "flex flex-col gap-2.5 list-none p-0 m-0",
+				children: messages.map((msg, i) => {
+					const isLatestAssistant = msg.role === "assistant" && i === messages.length - 1;
+					return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("li", {
+						ref: isLatestAssistant ? latestAssistantRef : null,
+						tabIndex: isLatestAssistant && srMode ? -1 : void 0,
+						"aria-label": msg.role === "user" ? `You said: ${msg.text}` : `Screen Agent: ${msg.text}`,
+						className: msg.role === "user" ? "self-end max-w-[85%] rounded-2xl rounded-br-sm px-3.5 py-2.5 bg-green-700/80 text-white text-sm leading-snug shadow-sm" : "self-start max-w-[85%] rounded-2xl rounded-bl-sm px-3.5 py-2.5 bg-gray-700/80 text-gray-100 text-sm leading-snug shadow-sm",
+						children: msg.text
+					}, msg.id);
+				})
+			}),
+			showTrace && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(TracePanel, {
+				steps: traceSteps,
+				currentPhase
+			}),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { ref: bottomRef })
+		]
+	});
+}
 //#endregion
 //#region node_modules/zod/v4/core/core.js
 var _a$1;
@@ -33547,6 +33944,684 @@ function superRefine(fn, params) {
 	return /* @__PURE__ */ _superRefine(fn, params);
 }
 //#endregion
+//#region node_modules/jsonrepair/lib/esm/utils/JSONRepairError.js
+var JSONRepairError = class extends Error {
+	constructor(message, position) {
+		super(`${message} at position ${position}`);
+		this.position = position;
+	}
+};
+//#endregion
+//#region node_modules/jsonrepair/lib/esm/utils/stringUtils.js
+var codeSpace = 32;
+var codeNewline = 10;
+var codeTab = 9;
+var codeReturn = 13;
+var codeNonBreakingSpace = 160;
+var codeMongolianVowelSeparator = 6158;
+var codeEnQuad = 8192;
+var codeZeroWidthSpace = 8203;
+var codeNarrowNoBreakSpace = 8239;
+var codeMediumMathematicalSpace = 8287;
+var codeIdeographicSpace = 12288;
+var codeZeroWidthNoBreakSpace = 65279;
+function isHex(char) {
+	return /^[0-9A-Fa-f]$/.test(char);
+}
+function isDigit(char) {
+	return char >= "0" && char <= "9";
+}
+function isValidStringCharacter(char) {
+	return char >= " ";
+}
+function isDelimiter(char) {
+	return ",:[]/{}()\n+".includes(char);
+}
+function isFunctionNameCharStart(char) {
+	return char >= "a" && char <= "z" || char >= "A" && char <= "Z" || char === "_" || char === "$";
+}
+function isFunctionNameChar(char) {
+	return char >= "a" && char <= "z" || char >= "A" && char <= "Z" || char === "_" || char === "$" || char >= "0" && char <= "9";
+}
+var regexUrlStart = /^(http|https|ftp|mailto|file|data|irc):\/\/$/;
+var regexUrlChar = /^[A-Za-z0-9-._~:/?#@!$&'()*+;=]$/;
+function isUnquotedStringDelimiter(char) {
+	return ",[]/{}\n+".includes(char);
+}
+function isStartOfValue(char) {
+	return isQuote(char) || regexStartOfValue.test(char);
+}
+var regexStartOfValue = /^[[{\w-]$/;
+function isControlCharacter(char) {
+	return char === "\n" || char === "\r" || char === "	" || char === "\b" || char === "\f";
+}
+/**
+* Check if the given character is a whitespace character like space, tab, or
+* newline
+*/
+function isWhitespace(text, index) {
+	const code = text.charCodeAt(index);
+	return code === codeSpace || code === codeNewline || code === codeTab || code === codeReturn;
+}
+/**
+* Check if the given character is a whitespace character like space or tab,
+* but NOT a newline
+*/
+function isWhitespaceExceptNewline(text, index) {
+	const code = text.charCodeAt(index);
+	return code === codeSpace || code === codeTab || code === codeReturn;
+}
+/**
+* Check if the given character is a special whitespace character, some
+* unicode variant
+*/
+function isSpecialWhitespace(text, index) {
+	const code = text.charCodeAt(index);
+	return code === codeNonBreakingSpace || code === codeMongolianVowelSeparator || code >= codeEnQuad && code <= codeZeroWidthSpace || code === codeNarrowNoBreakSpace || code === codeMediumMathematicalSpace || code === codeIdeographicSpace || code === codeZeroWidthNoBreakSpace;
+}
+/**
+* Test whether the given character is a quote or double quote character.
+* Also tests for special variants of quotes.
+*/
+function isQuote(char) {
+	return isDoubleQuoteLike(char) || isSingleQuoteLike(char);
+}
+/**
+* Test whether the given character is a double quote character.
+* Also tests for special variants of double quotes.
+*/
+function isDoubleQuoteLike(char) {
+	return char === "\"" || char === "“" || char === "”";
+}
+/**
+* Test whether the given character is a double quote character.
+* Does NOT test for special variants of double quotes.
+*/
+function isDoubleQuote(char) {
+	return char === "\"";
+}
+/**
+* Test whether the given character is a single quote character.
+* Also tests for special variants of single quotes.
+*/
+function isSingleQuoteLike(char) {
+	return char === "'" || char === "‘" || char === "’" || char === "`" || char === "´";
+}
+/**
+* Test whether the given character is a single quote character.
+* Does NOT test for special variants of single quotes.
+*/
+function isSingleQuote(char) {
+	return char === "'";
+}
+/**
+* Strip last occurrence of textToStrip from text
+*/
+function stripLastOccurrence(text, textToStrip) {
+	let stripRemainingText = arguments.length > 2 && arguments[2] !== void 0 ? arguments[2] : false;
+	const index = text.lastIndexOf(textToStrip);
+	return index !== -1 ? text.substring(0, index) + (stripRemainingText ? "" : text.substring(index + 1)) : text;
+}
+function insertBeforeLastWhitespace(text, textToInsert) {
+	let index = text.length;
+	if (!isWhitespace(text, index - 1)) return text + textToInsert;
+	while (isWhitespace(text, index - 1)) index--;
+	return text.substring(0, index) + textToInsert + text.substring(index);
+}
+function removeAtIndex(text, start, count) {
+	return text.substring(0, start) + text.substring(start + count);
+}
+/**
+* Test whether a string ends with a newline or comma character and optional whitespace
+*/
+function endsWithCommaOrNewline(text) {
+	return /[,\n][ \t\r]*$/.test(text);
+}
+/**
+* Count the number of occurrences of a single character in a string
+*/
+function countOccurrences(text, char) {
+	let count = 0;
+	for (let i = 0; i < text.length; i++) if (text.charAt(i) === char) count++;
+	return count;
+}
+/**
+* Test whether `closeChar` is a closing bracket and `text` still contains an
+* unmatched opening bracket of the same kind. This indicates that the end of
+* `text` is located inside the brackets, for example the quote in
+* `"a (b") c"` is followed by `)` while `(` is still unclosed.
+*
+* Note that the (potentially expensive) counting is only performed when
+* `closeChar` actually is a closing bracket.
+*/
+function isInsideUnclosedBracket(text, closeChar) {
+	switch (closeChar) {
+		case ")": return countOccurrences(text, "(") > countOccurrences(text, ")");
+		case "]": return countOccurrences(text, "[") > countOccurrences(text, "]");
+		case "}": return countOccurrences(text, "{") > countOccurrences(text, "}");
+		default: return false;
+	}
+}
+//#endregion
+//#region node_modules/jsonrepair/lib/esm/regular/jsonrepair.js
+var controlCharacters = {
+	"\b": "\\b",
+	"\f": "\\f",
+	"\n": "\\n",
+	"\r": "\\r",
+	"	": "\\t"
+};
+var escapeCharacters = {
+	"\"": "\"",
+	"\\": "\\",
+	"/": "/",
+	b: "\b",
+	f: "\f",
+	n: "\n",
+	r: "\r",
+	t: "	"
+};
+/**
+* Repair a string containing an invalid JSON document.
+* For example changes JavaScript notation into JSON notation.
+*
+* Example:
+*
+*     try {
+*       const json = "{name: 'John'}"
+*       const repaired = jsonrepair(json)
+*       console.log(repaired)
+*       // '{"name": "John"}'
+*     } catch (err) {
+*       console.error(err)
+*     }
+*
+*/
+function jsonrepair(text) {
+	let i = 0;
+	let output = "";
+	parseMarkdownCodeBlock([
+		"```",
+		"[```",
+		"{```"
+	]);
+	if (!parseValue()) throwUnexpectedEnd();
+	parseMarkdownCodeBlock([
+		"```",
+		"```]",
+		"```}"
+	]);
+	const processedComma = parseCharacter(",");
+	if (processedComma) parseWhitespaceAndSkipComments();
+	if (isStartOfValue(text[i]) && endsWithCommaOrNewline(output)) {
+		if (!processedComma) output = insertBeforeLastWhitespace(output, ",");
+		parseNewlineDelimitedJSON();
+	} else if (processedComma) output = stripLastOccurrence(output, ",");
+	while (text[i] === "}" || text[i] === "]") {
+		i++;
+		parseWhitespaceAndSkipComments();
+	}
+	if (i >= text.length) return output;
+	throwUnexpectedCharacter();
+	function parseValue() {
+		parseWhitespaceAndSkipComments();
+		const processed = parseObject() || parseArray() || parseString() || parseNumber() || parseKeywords() || parseUnquotedString(false) || parseRegex();
+		parseWhitespaceAndSkipComments();
+		return processed;
+	}
+	function parseWhitespaceAndSkipComments() {
+		let skipNewline = arguments.length > 0 && arguments[0] !== void 0 ? arguments[0] : true;
+		const start = i;
+		let changed = parseWhitespace(skipNewline);
+		do {
+			changed = parseComment();
+			if (changed) changed = parseWhitespace(skipNewline);
+		} while (changed);
+		return i > start;
+	}
+	function parseWhitespace(skipNewline) {
+		const _isWhiteSpace = skipNewline ? isWhitespace : isWhitespaceExceptNewline;
+		let whitespace = "";
+		while (true) if (_isWhiteSpace(text, i)) {
+			whitespace += text[i];
+			i++;
+		} else if (isSpecialWhitespace(text, i)) {
+			whitespace += " ";
+			i++;
+		} else break;
+		if (whitespace.length > 0) {
+			output += whitespace;
+			return true;
+		}
+		return false;
+	}
+	function parseComment() {
+		if (text[i] === "/" && text[i + 1] === "*") {
+			while (i < text.length && !atEndOfBlockComment(text, i)) i++;
+			i += 2;
+			return true;
+		}
+		if (text[i] === "/" && text[i + 1] === "/") {
+			while (i < text.length && text[i] !== "\n") i++;
+			return true;
+		}
+		return false;
+	}
+	function parseMarkdownCodeBlock(blocks) {
+		if (skipMarkdownCodeBlock(blocks)) {
+			if (isFunctionNameCharStart(text[i])) while (i < text.length && isFunctionNameChar(text[i])) i++;
+			parseWhitespaceAndSkipComments();
+			return true;
+		}
+		return false;
+	}
+	function skipMarkdownCodeBlock(blocks) {
+		parseWhitespace(true);
+		for (const block of blocks) {
+			const end = i + block.length;
+			if (text.slice(i, end) === block) {
+				i = end;
+				return true;
+			}
+		}
+		return false;
+	}
+	function parseCharacter(char) {
+		if (text[i] === char) {
+			output += text[i];
+			i++;
+			return true;
+		}
+		return false;
+	}
+	function skipCharacter(char) {
+		if (text[i] === char) {
+			i++;
+			return true;
+		}
+		return false;
+	}
+	function skipEscapeCharacter() {
+		return skipCharacter("\\");
+	}
+	/**
+	* Skip ellipsis like "[1,2,3,...]" or "[1,2,3,...,9]" or "[...,7,8,9]"
+	* or a similar construct in objects.
+	*/
+	function skipEllipsis() {
+		parseWhitespaceAndSkipComments();
+		if (text[i] === "." && text[i + 1] === "." && text[i + 2] === ".") {
+			i += 3;
+			parseWhitespaceAndSkipComments();
+			skipCharacter(",");
+			return true;
+		}
+		return false;
+	}
+	/**
+	* Parse an object like '{"key": "value"}'
+	*/
+	function parseObject() {
+		if (text[i] === "{") {
+			output += "{";
+			i++;
+			parseWhitespaceAndSkipComments();
+			if (skipCharacter(",")) parseWhitespaceAndSkipComments();
+			let initial = true;
+			while (i < text.length && text[i] !== "}") {
+				let processedComma;
+				if (!initial) {
+					processedComma = parseCharacter(",");
+					if (!processedComma) output = insertBeforeLastWhitespace(output, ",");
+					parseWhitespaceAndSkipComments();
+				} else processedComma = true;
+				skipEllipsis();
+				if (!(parseString() || parseUnquotedString(true))) {
+					if (text[i] === "}" || text[i] === "{" || text[i] === "]" || text[i] === "[" || text[i] === void 0) {
+						if (!initial) output = stripLastOccurrence(output, ",");
+					} else throwObjectKeyExpected();
+					break;
+				}
+				parseWhitespaceAndSkipComments();
+				const processedColon = parseCharacter(":");
+				const truncatedText = i >= text.length;
+				if (!processedColon) if (isStartOfValue(text[i]) || truncatedText) output = insertBeforeLastWhitespace(output, ":");
+				else throwColonExpected();
+				if (!parseValue()) if (processedColon || truncatedText) output += "null";
+				else throwColonExpected();
+				initial = false;
+			}
+			if (text[i] === "}") {
+				output += "}";
+				i++;
+			} else output = insertBeforeLastWhitespace(output, "}");
+			return true;
+		}
+		return false;
+	}
+	/**
+	* Parse an array like '["item1", "item2", ...]'
+	*/
+	function parseArray() {
+		if (text[i] === "[") {
+			output += "[";
+			i++;
+			parseWhitespaceAndSkipComments();
+			if (skipCharacter(",")) parseWhitespaceAndSkipComments();
+			let initial = true;
+			while (i < text.length && text[i] !== "]") {
+				if (!initial) {
+					if (!parseCharacter(",")) output = insertBeforeLastWhitespace(output, ",");
+				}
+				skipEllipsis();
+				if (!parseValue()) {
+					if (!initial) output = stripLastOccurrence(output, ",");
+					break;
+				}
+				initial = false;
+			}
+			if (text[i] === "]") {
+				output += "]";
+				i++;
+			} else output = insertBeforeLastWhitespace(output, "]");
+			return true;
+		}
+		return false;
+	}
+	/**
+	* Parse and repair Newline Delimited JSON (NDJSON):
+	* multiple JSON objects separated by a newline character
+	*/
+	function parseNewlineDelimitedJSON() {
+		let initial = true;
+		let processedValue = true;
+		while (processedValue) {
+			if (!initial) {
+				if (!parseCharacter(",")) output = insertBeforeLastWhitespace(output, ",");
+			} else initial = false;
+			processedValue = parseValue();
+		}
+		if (!processedValue) output = stripLastOccurrence(output, ",");
+		output = `[\n${output}\n]`;
+	}
+	/**
+	* Parse a string enclosed by double quotes "...". Can contain escaped quotes
+	* Repair strings enclosed in single quotes or special quotes
+	* Repair an escaped string
+	*
+	* The function can run in two stages:
+	* - First, it assumes the string has a valid end quote
+	* - If it turns out that the string does not have a valid end quote followed
+	*   by a delimiter (which should be the case), the function runs again in a
+	*   more conservative way, stopping the string at the first next delimiter
+	*   and fixing the string by inserting a quote there, or stopping at a
+	*   stop index detected in the first iteration.
+	*/
+	function parseString() {
+		let stopAtDelimiter = arguments.length > 0 && arguments[0] !== void 0 ? arguments[0] : false;
+		let stopAtIndex = arguments.length > 1 && arguments[1] !== void 0 ? arguments[1] : -1;
+		let skipEscapeChars = text[i] === "\\";
+		if (skipEscapeChars) {
+			i++;
+			skipEscapeChars = true;
+		}
+		if (isQuote(text[i])) {
+			const isEndQuote = isDoubleQuote(text[i]) ? isDoubleQuote : isSingleQuote(text[i]) ? isSingleQuote : isSingleQuoteLike(text[i]) ? isSingleQuoteLike : isDoubleQuoteLike;
+			const iBefore = i;
+			const oBefore = output.length;
+			let str = "\"";
+			i++;
+			while (true) {
+				if (i >= text.length) {
+					const iPrev = prevNonWhitespaceIndex(i - 1);
+					if (!stopAtDelimiter && isDelimiter(text.charAt(iPrev))) {
+						i = iBefore;
+						output = output.substring(0, oBefore);
+						return parseString(true);
+					}
+					str = insertBeforeLastWhitespace(str, "\"");
+					output += str;
+					return true;
+				}
+				if (i === stopAtIndex) {
+					str = insertBeforeLastWhitespace(str, "\"");
+					output += str;
+					return true;
+				}
+				if (isEndQuote(text[i])) {
+					const iQuote = i;
+					const oQuote = str.length;
+					str += "\"";
+					i++;
+					output += str;
+					parseWhitespaceAndSkipComments(false);
+					if (stopAtDelimiter || i >= text.length || isDelimiter(text[i]) && !isInsideUnclosedBracket(str, text[i]) || isQuote(text[i]) && !nextQuoteIsEndQuote(i) || isDigit(text[i])) {
+						parseConcatenatedString();
+						return true;
+					}
+					const iPrevChar = prevNonWhitespaceIndex(iQuote - 1);
+					const prevChar = text.charAt(iPrevChar);
+					if (prevChar === ",") {
+						i = iBefore;
+						output = output.substring(0, oBefore);
+						return parseString(false, iPrevChar);
+					}
+					if (isDelimiter(prevChar)) {
+						i = iBefore;
+						output = output.substring(0, oBefore);
+						return parseString(true);
+					}
+					output = output.substring(0, oBefore);
+					i = iQuote + 1;
+					str = `${str.substring(0, oQuote)}\\${str.substring(oQuote)}`;
+				} else if (stopAtDelimiter && isUnquotedStringDelimiter(text[i])) {
+					if (text[i - 1] === ":" && regexUrlStart.test(text.substring(iBefore + 1, i + 2))) while (i < text.length && regexUrlChar.test(text[i])) {
+						str += text[i];
+						i++;
+					}
+					str = insertBeforeLastWhitespace(str, "\"");
+					output += str;
+					parseConcatenatedString();
+					return true;
+				} else if (text[i] === "\\") {
+					const char = text.charAt(i + 1);
+					if (escapeCharacters[char] !== void 0) {
+						str += text.slice(i, i + 2);
+						i += 2;
+					} else if (char === "u") {
+						let j = 2;
+						while (j < 6 && isHex(text[i + j])) j++;
+						if (j === 6) {
+							str += text.slice(i, i + 6);
+							i += 6;
+						} else if (i + j >= text.length) i = text.length;
+						else throwInvalidUnicodeCharacter();
+					} else if (char === "\n") {
+						str += "\\n";
+						i += 2;
+					} else {
+						str += char;
+						i += 2;
+					}
+				} else {
+					const char = text.charAt(i);
+					if (char === "\"" && text[i - 1] !== "\\") {
+						str += `\\${char}`;
+						i++;
+					} else if (isControlCharacter(char)) {
+						str += controlCharacters[char];
+						i++;
+					} else {
+						if (!isValidStringCharacter(char)) throwInvalidCharacter(char);
+						str += char;
+						i++;
+					}
+				}
+				if (skipEscapeChars) skipEscapeCharacter();
+			}
+		}
+		return false;
+	}
+	/**
+	* Repair concatenated strings like "hello" + "world", change this into "helloworld"
+	*/
+	function parseConcatenatedString() {
+		let processed = false;
+		parseWhitespaceAndSkipComments();
+		while (text[i] === "+") {
+			processed = true;
+			i++;
+			parseWhitespaceAndSkipComments();
+			output = stripLastOccurrence(output, "\"", true);
+			const start = output.length;
+			if (parseString()) output = removeAtIndex(output, start, 1);
+			else output = insertBeforeLastWhitespace(output, "\"");
+		}
+		return processed;
+	}
+	/**
+	* Parse a number like 2.4 or 2.4e6
+	*/
+	function parseNumber() {
+		const start = i;
+		let num = "";
+		let invalid = false;
+		if (text[i] === "-") {
+			num += text[i];
+			i++;
+			if (!isDigit(text[i]) && atEndOfNumber()) num += "0";
+		}
+		if (text[i] === "0" && isDigit(text[i + 1])) invalid = true;
+		while (isDigit(text[i])) {
+			num += text[i];
+			i++;
+		}
+		if (text[i] === ".") {
+			if (num === "" || num === "-") num += "0";
+			num += text[i];
+			i++;
+			if (!isDigit(text[i])) num += "0";
+			while (isDigit(text[i])) {
+				num += text[i];
+				i++;
+			}
+		}
+		if (i > start) {
+			if (text[i] === "e" || text[i] === "E") {
+				if (num === "-") invalid = true;
+				num += text[i];
+				i++;
+				if (text[i] === "-" || text[i] === "+") {
+					num += text[i];
+					i++;
+				}
+				if (!isDigit(text[i])) num += "0";
+				while (isDigit(text[i])) {
+					num += text[i];
+					i++;
+				}
+			}
+			if (!atEndOfNumber()) {
+				i = start;
+				return false;
+			}
+			output += invalid ? `"${text.substring(start, i)}"` : num;
+			return true;
+		}
+		return false;
+	}
+	/**
+	* Parse keywords true, false, null
+	* Repair Python keywords True, False, None
+	*/
+	function parseKeywords() {
+		return parseKeyword("true", "true") || parseKeyword("false", "false") || parseKeyword("null", "null") || parseKeyword("True", "true") || parseKeyword("False", "false") || parseKeyword("None", "null");
+	}
+	function parseKeyword(name, value) {
+		if (text.slice(i, i + name.length) === name && !isFunctionNameChar(text[i + name.length])) {
+			output += value;
+			i += name.length;
+			return true;
+		}
+		return false;
+	}
+	/**
+	* Repair an unquoted string by adding quotes around it
+	* Repair a MongoDB function call like NumberLong("2")
+	* Repair a JSONP function call like callback({...});
+	*/
+	function parseUnquotedString(isKey) {
+		const start = i;
+		if (isFunctionNameCharStart(text[i])) {
+			while (i < text.length && isFunctionNameChar(text[i])) i++;
+			let j = i;
+			while (isWhitespace(text, j)) j++;
+			if (text[j] === "(") {
+				i = j + 1;
+				parseValue();
+				if (text[i] === ")") {
+					i++;
+					if (text[i] === ";") i++;
+				}
+				return true;
+			}
+		}
+		while (i < text.length && !isUnquotedStringDelimiter(text[i]) && !isQuote(text[i]) && (!isKey || text[i] !== ":")) i++;
+		if (text[i - 1] === ":" && regexUrlStart.test(text.substring(start, i + 2))) while (i < text.length && regexUrlChar.test(text[i])) i++;
+		if (i > start) {
+			while (isWhitespace(text, i - 1) && i > 0) i--;
+			const symbol = text.slice(start, i);
+			output += symbol === "undefined" ? "null" : JSON.stringify(symbol);
+			if (text[i] === "\"") i++;
+			return true;
+		}
+	}
+	function parseRegex() {
+		if (text[i] === "/") {
+			const start = i;
+			i++;
+			while (i < text.length && (text[i] !== "/" || text[i - 1] === "\\")) i++;
+			i++;
+			output += JSON.stringify(text.substring(start, i));
+			return true;
+		}
+	}
+	function prevNonWhitespaceIndex(start) {
+		let prev = start;
+		while (prev > 0 && isWhitespace(text, prev)) prev--;
+		return prev;
+	}
+	function nextQuoteIsEndQuote(index) {
+		let next = index + 1;
+		while (next < text.length && isWhitespace(text, next)) next++;
+		return next >= text.length || isDelimiter(text[next]);
+	}
+	function atEndOfNumber() {
+		return i >= text.length || isDelimiter(text[i]) || isWhitespace(text, i);
+	}
+	function throwInvalidCharacter(char) {
+		throw new JSONRepairError(`Invalid character ${JSON.stringify(char)}`, i);
+	}
+	function throwUnexpectedCharacter() {
+		throw new JSONRepairError(`Unexpected character ${JSON.stringify(text[i])}`, i);
+	}
+	function throwUnexpectedEnd() {
+		throw new JSONRepairError("Unexpected end of json string", text.length);
+	}
+	function throwObjectKeyExpected() {
+		throw new JSONRepairError("Object key expected", i);
+	}
+	function throwColonExpected() {
+		throw new JSONRepairError("Colon expected", i);
+	}
+	function throwInvalidUnicodeCharacter() {
+		throw new JSONRepairError(`Invalid unicode character "${text.slice(i, i + 6)}"`, i);
+	}
+}
+function atEndOfBlockComment(text, i) {
+	return text[i] === "*" && text[i + 1] === "/";
+}
+//#endregion
 //#region src/agent/tools.ts
 var clickElementSchema = object({ index: number() });
 var inputTextSchema = object({
@@ -33604,13 +34679,10 @@ function extractJSON(text) {
 	}
 	return null;
 }
-function parseAction(text) {
+function dispatchAction(parsed) {
+	const name = parsed["tool"];
+	const args = parsed["params"] ?? {};
 	try {
-		const json = extractJSON(text);
-		if (!json) return FALLBACK_ACTION;
-		const parsed = JSON.parse(json);
-		const name = parsed["tool"];
-		const args = parsed["params"] ?? {};
 		switch (name) {
 			case "click_element": return {
 				tool: "click_element",
@@ -33640,11 +34712,29 @@ function parseAction(text) {
 				tool: "done",
 				params: doneSchema.parse(args)
 			};
-			default: return FALLBACK_ACTION;
+			default: return null;
 		}
 	} catch {
-		return FALLBACK_ACTION;
+		return null;
 	}
+}
+function parseAction(text) {
+	const json = extractJSON(text);
+	if (json) try {
+		const action = dispatchAction(JSON.parse(json));
+		if (action) return action;
+	} catch {}
+	try {
+		const repairedJson = extractJSON(jsonrepair(text.replace(/```(?:json)?[\w]*/g, "").trim().replace(/([{,]\s*)"(\w+):\s*(\d+)/g, "$1\"$2\": $3")));
+		if (repairedJson) {
+			const action = dispatchAction(JSON.parse(repairedJson));
+			if (action) {
+				console.log("[ScreenAgent] parseAction repaired malformed model JSON:", JSON.stringify(text).slice(0, 120));
+				return action;
+			}
+		}
+	} catch {}
+	return FALLBACK_ACTION;
 }
 //#endregion
 //#region src/agent/corrections.ts
@@ -33719,6 +34809,36 @@ function isIdenticalRepeat(lastStep, action) {
 	if (lastIndex === void 0) return false;
 	return lastIndex === currentIndex;
 }
+/**
+* Returns true when the model clicks the same labeled element twice in a row
+* (A→A), regardless of whether the first click succeeded.
+*
+* Key differences from isIdenticalRepeat:
+*   - Label-based: catches repeats even when re-extraction renumbers indices.
+*   - Success-agnostic: fires even when the previous click succeeded (opening a
+*     dropdown is a success, but immediately re-clicking the same entry is not progress).
+*   - Click-only: search/input_text repetition is valid (e.g. scroll then search again).
+*   - A→A only: A→B→A (oscillation) is intentionally NOT checked. Wizard-style
+*     flows legitimately repeat the same button label in different contexts (e.g.
+*     "Next" after email → input_text → "Next" after password). Blocking those
+*     would produce false failures during login or multi-step forms.
+*
+* Requires loop.ts to store `_clickLabel` in params when pushing click_element steps.
+* Exported for unit tests.
+*/
+function isUnproductiveRepeat(history, action, elements) {
+	if (action.tool !== "click_element") return false;
+	const currentIdx = action.params.index;
+	if (currentIdx === void 0) return false;
+	const currentLabel = elements.find((e) => e.index === currentIdx)?.text?.trim().toLowerCase() ?? "";
+	if (!currentLabel) return false;
+	const last = history[history.length - 1];
+	if (last?.tool === "click_element") {
+		const lastLabel = String(last.params._clickLabel ?? "").trim().toLowerCase();
+		if (lastLabel && lastLabel === currentLabel) return true;
+	}
+	return false;
+}
 //#endregion
 //#region src/agent/prompts.ts
 function getSystemPrompt() {
@@ -33743,36 +34863,46 @@ Available tools (read the description before choosing):
   → Use ONLY to move the page when there is no named target. Never for "go to X".
 
 {"tool": "navigate_to_section", "params": {"target": "<section name>"}}
-  → Jump to a named heading already visible on a content/article page (e.g. Wikipedia).
-    Do NOT use for app menus, tabs, or links — use click_element for those.
+  → Jump to a named heading on a CONTENT/ARTICLE page (Wikipedia, news, documentation).
+    ONLY when the page is a long text document with headings like "History", "Overview".
+    NEVER use for web apps, dashboards, LMS, course portals, or any page with menus/tabs.
+    NEVER use for "go to [name]" tasks involving menus — use click_element for those.
 
 {"tool": "answer_question", "params": {"question": "<string>"}}
   → Answer a question about page content without interacting with the page.
 
 {"tool": "done", "params": {"message": "<string>", "success": <boolean>}}
-  → Task is complete or cannot proceed.
+  → Task is complete, OR you opened all plausible menus and the target never appeared.
+    NEVER call done just because the target label is not in the current list — it may be
+    hidden inside a collapsed menu that you have not opened yet.
 
 RULES:
 - Only use indexes that appear in the current page list.
-- If the target element is not listed, scroll to find it first.
+- If the target element is not in the list: if it might be below the viewport, scroll to find it; if it might be inside a closed menu or dropdown, click that menu to reveal it.
 - IMPORTANT: If the user is ASKING ABOUT page content (what is, what are, what's on, summarize, tell me about, describe, explain), you MUST use answer_question. Never use click_element, input_text, or search to answer a question about content.
-- Use done when the task is complete or you cannot proceed.
 - Never output any text before or after the JSON object.
 
-CLICKING (including multi-step app navigation):
-- For "click X", "press X", "open X", "select X", or "go to X" in an app (menus, tabs, links):
-  Find the element matching or leading toward X and use click_element.
-  If X is not yet visible, click whatever opens or reveals it (e.g. a menu or tab).
-  After each click the page re-observes — look at the new elements and click the next step toward X.
+CLICKING AND MULTI-STEP APP NAVIGATION:
+CRITICAL: If the target is NOT in the current element list, it is hidden inside a collapsed menu or dropdown — DO NOT call done(success:false). You MUST click menus to reveal hidden items.
+- For "go to X", "open X", "click X", "press X", "select X":
+  1. If X IS visible in the list → click it immediately.
+  2. If X is NOT visible → click the menu/tab whose label is SEMANTICALLY closest to X:
+       "Grades" or "Gradebook" → look for menus labelled "Assessment", "Grades", "Gradebook"
+       "Settings" or "Profile" → look for menus labelled "Settings", "Account", "Tools"
+       "Schedule" or "Calendar" → look for menus labelled "Schedule", "Planner", "Calendar"
+  3. After opening a menu, look at the NEW elements. If X appeared → click it immediately.
+  4. If X did NOT appear → try a DIFFERENT menu. Never re-click the same menu twice in a row.
+  5. Only call done(success:false) AFTER you have opened the plausible menus and X never appeared.
 - Index MUST be a number from the page list.
 - Do NOT use the search tool for click commands.
 
 NAVIGATING TO SECTIONS (article/content pages only):
-- Use navigate_to_section ONLY when the target is a named heading already visible on the
-  current content page (e.g. "go to the History section" on a Wikipedia article).
-- Do NOT use navigate_to_section for app menus, tabs, or links — use click_element.
-- Do NOT use click_element or search for section navigation.
-- The scroll tool is only for "scroll down" / "scroll up" with no named target.
+- Use navigate_to_section ONLY on plain content pages like Wikipedia articles, blog posts,
+  or documentation where visible <h2>/<h3> headings mark sections of text.
+- NEVER use navigate_to_section on: web apps, LMS (Brightspace, Canvas, Blackboard),
+  course portals, dashboards, or any page whose navigation uses menus, tabs, or links.
+  On those pages ALWAYS use click_element to reach the destination.
+- The scroll tool is only for "scroll down" / "scroll up" with no named destination.
 
 TYPING AND SEARCHING:
 - Only use search or input_text when the user explicitly wants to type or run a search query.
@@ -33787,14 +34917,20 @@ function assembleUserPrompt(params) {
 	parts.push(`<task>${task}</task>`);
 	if (history.length > 0) {
 		const histLines = history.map((h, i) => {
-			const p = JSON.stringify(h.params);
-			return `Step ${i + 1}: ${h.tool}(${p}) → ${h.result.message}`;
+			const publicParams = Object.fromEntries(Object.entries(h.params).filter(([k]) => !k.startsWith("_")));
+			return `Step ${i + 1}: ${h.tool}(${JSON.stringify(publicParams)}) → ${h.result.message}`;
 		});
 		parts.push(`<history>\n${histLines.join("\n")}\n</history>`);
 		const last = history[history.length - 1];
-		const obs = last.result.success ? `Last step succeeded. Re-examine the current page elements and take your next action toward: "${task}".` : `Last step failed (${last.result.message}). Try a different approach.`;
+		let obs;
+		if (last.result.success) {
+			const clickLabel = last.tool === "click_element" ? String(last.params._clickLabel ?? "") : "";
+			if (clickLabel) obs = `Last step: you clicked "${clickLabel}" and it succeeded. Look at the CURRENT elements below. If your target is now visible, click it. Do NOT click "${clickLabel}" again — choose a different element.`;
+			else obs = `Last step succeeded. Re-examine the current page elements and take your next action toward: "${task}".`;
+		} else obs = `Last step failed (${last.result.message}). Try a different approach.`;
 		parts.push(`<step_context>${obs}</step_context>`);
 	}
+	if (history.length === 0 && /\b(go\s+to|open|navigate|find|click)\b/i.test(task)) parts.push("<note>If the target is not directly visible in the list below, it is inside a collapsed menu — click the most relevant menu to reveal it. Do NOT call done yet.</note>");
 	const elementLines = elements.map((el) => {
 		const role = el.role ? ` (${el.role})` : "";
 		const fillFlag = isFillableByMetadata(el) ? " [TEXT FIELD — type here]" : "";
@@ -34068,16 +35204,26 @@ function checkDestructiveGate(elementLabel, utterance) {
 	};
 }
 //#endregion
-//#region src/shared/messages.ts
-var MessageType = {
-	PING: "PING",
-	EXTRACT_PAGE: "EXTRACT_PAGE",
-	EXECUTE_ACTION: "EXECUTE_ACTION",
-	GET_STATE: "GET_STATE",
-	SCROLL_TO_ELEMENT: "SCROLL_TO_ELEMENT"
-};
-//#endregion
 //#region src/agent/loop.ts
+function makeTraceLabel(tool, params, result) {
+	switch (tool) {
+		case "click_element": {
+			const label = String(params._clickLabel ?? `element ${params.index ?? ""}`).trim();
+			return result.success ? `Clicked ${label}` : `Could not click ${label}`;
+		}
+		case "input_text": return result.success ? "Typed in field" : "Could not type in field";
+		case "search": {
+			const q = String(params.query ?? "");
+			const short = q.length > 28 ? q.slice(0, 28) + "…" : q;
+			return result.success ? `Searched for "${short}"` : "Search failed";
+		}
+		case "scroll": return params.down ? "Scrolled down" : "Scrolled up";
+		default: return result.success ? tool : `${tool} failed`;
+	}
+}
+function diagLog(step, q, ...args) {
+	console.log(`[ScreenAgent:diag:${q}] step=${step}`, ...args);
+}
 var waitMs = (ms) => new Promise((r) => setTimeout(r, ms));
 function getActiveTabId() {
 	return new Promise((resolve, reject) => {
@@ -34115,6 +35261,7 @@ function sendToContentTab(tabId, message) {
 async function runLoop(task, callbacks = {}) {
 	const history = [];
 	let step = 0;
+	let lastActionEndMs = 0;
 	let tabId;
 	try {
 		tabId = await getActiveTabId();
@@ -34130,7 +35277,33 @@ async function runLoop(task, callbacks = {}) {
 	let prevUrl = "";
 	while (step < 10) {
 		callbacks.onStatus?.("observing");
-		const pageData = await sendToContentTab(tabId, { type: MessageType.EXTRACT_PAGE });
+		let pageData;
+		try {
+			pageData = await sendToContentTab(tabId, { type: MessageType.EXTRACT_PAGE });
+		} catch (err) {
+			const errText = String(err).toLowerCase();
+			if (errText.includes("receiving end does not exist") || errText.includes("message port closed") || errText.includes("port closed")) {
+				const lastStep = history[history.length - 1];
+				if (lastStep?.tool === "click_element" && lastStep.result.success) {
+					const label = String(lastStep.params._clickLabel ?? "element");
+					console.log(`[ScreenAgent:loop] EXTRACT_PAGE channel closed after click "${label}" — treating as navigation success`);
+					callbacks.onStatus?.("done");
+					return {
+						success: true,
+						message: `Opened ${label}.`,
+						steps: step
+					};
+				}
+			}
+			throw err;
+		}
+		if (lastActionEndMs > 0) diagLog(step, "Q3", `settle gap since last action-end: ${Date.now() - lastActionEndMs}ms (loop SETTLE_DELAY_MS=300 + prior click internal 200ms)`);
+		{
+			const labels = pageData.elements.map((e) => `[${e.index}]"${e.text}"`);
+			diagLog(step, "Q1", `element list (${pageData.elements.length} total):`, labels.join(" | "));
+			const gradesEl = pageData.elements.find((e) => /grades/i.test(e.text));
+			diagLog(step, "Q1", gradesEl ? `"Grades" FOUND at index=${gradesEl.index} tag=<${gradesEl.tag}> label="${gradesEl.text}"` : "\"Grades\" NOT in element list this step");
+		}
 		if (prevUrl && pageData.url !== prevUrl) {
 			const label = pageData.title || pageData.url;
 			console.log(`[ScreenAgent:loop] URL changed ${prevUrl} → ${pageData.url} — task complete`);
@@ -34142,8 +35315,16 @@ async function runLoop(task, callbacks = {}) {
 			};
 		}
 		prevUrl = pageData.url;
+		{
+			const histSlice = history.slice(-10);
+			if (histSlice.length === 0) diagLog(step, "Q4", "no history (first step)");
+			else {
+				const histSummary = histSlice.map((h, i) => `  step${i + 1}: tool="${h.tool}" index=${h.params.index ?? "—"} success=${h.result.success} msg="${h.result.message}"`).join("\n");
+				diagLog(step, "Q4", `history slice sent to model (${histSlice.length} entries):\n${histSummary}`);
+			}
+		}
 		callbacks.onStatus?.("thinking");
-		const action = parseAction(await chatComplete([{
+		const llmResponse = await chatComplete([{
 			role: "system",
 			content: getSystemPrompt()
 		}, {
@@ -34153,10 +35334,33 @@ async function runLoop(task, callbacks = {}) {
 				elements: pageData.elements,
 				history: history.slice(-10)
 			})
-		}]));
+		}]);
+		console.log("[ScreenAgent] RAW LLM OUTPUT step", step, ":", JSON.stringify(llmResponse));
+		const action = parseAction(llmResponse);
 		console.log(`[ScreenAgent:loop] Step ${step} — tool: "${action.tool}" params:`, action.params);
+		{
+			const chosenIdx = action.params.index;
+			const resolvedEl = chosenIdx !== void 0 ? pageData.elements.find((e) => e.index === chosenIdx) : void 0;
+			diagLog(step, "Q2", `model chose tool="${action.tool}"`, chosenIdx !== void 0 ? `index=${chosenIdx}` : "", resolvedEl ? `label="${resolvedEl.text}" tag=<${resolvedEl.tag}>` : "(index not in element list)");
+		}
+		{
+			const last = history[history.length - 1];
+			if (!last) diagLog(step, "Q5", "guard: N/A (no prior step)");
+			else {
+				const lastIdx = typeof last.params.index === "number" ? last.params.index : void 0;
+				const curIdx = action.params.index;
+				const sameIdx = lastIdx !== void 0 && curIdx !== void 0 && lastIdx === curIdx;
+				const sameTool = last.tool === action.tool;
+				const lastFailed = !last.result.success;
+				diagLog(step, "Q5", `guard check: lastTool="${last.tool}" lastIdx=${lastIdx} lastSuccess=${last.result.success}`, `| curTool="${action.tool}" curIdx=${curIdx}`, `| sameTool=${sameTool} sameIdx=${sameIdx} lastFailed=${lastFailed}`, `| guard FIRES=${sameTool && sameIdx && lastFailed}`, lastFailed ? "" : "← guard SKIPPED because last action SUCCEEDED (only fires on failures)");
+			}
+		}
 		if (action.tool === "answer_question") {
 			const answer = await answerQuestion(action.params.question, pageData);
+			callbacks.onTraceStep?.({
+				label: "Found answer",
+				status: "done"
+			});
 			callbacks.onStep?.(step, action, {
 				success: true,
 				message: answer
@@ -34205,6 +35409,11 @@ async function runLoop(task, callbacks = {}) {
 				success: false,
 				message: `I couldn't find a section called "${target}" on this page.`
 			};
+			const navTraceLabel = navResult.success ? `Navigated to "${target}"` : `Could not find "${target}"`;
+			callbacks.onTraceStep?.({
+				label: navTraceLabel,
+				status: navResult.success ? "done" : "error"
+			});
 			callbacks.onStep?.(step, action, navResult);
 			callbacks.onStatus?.("done");
 			return {
@@ -34234,6 +35443,24 @@ async function runLoop(task, callbacks = {}) {
 				steps: step
 			};
 		}
+		if (isUnproductiveRepeat(history, action, pageData.elements)) {
+			const idx = action.params.index;
+			const blockedLabel = idx !== void 0 ? pageData.elements.find((e) => e.index === idx)?.text ?? action.tool : action.tool;
+			console.log(`[ScreenAgent:loop] Blocked unproductive repeat: "${blockedLabel}" appeared in recent history — stopping`);
+			const lastStep = history[history.length - 1];
+			const lastClickLabel = String(lastStep?.params._clickLabel ?? "");
+			const targetReached = lastStep?.tool === "click_element" && lastStep.result.success && lastClickLabel.length > 0 && task.toLowerCase().includes(lastClickLabel.toLowerCase());
+			callbacks.onStatus?.("done");
+			return targetReached ? {
+				success: true,
+				message: `Opened ${lastClickLabel}.`,
+				steps: step
+			} : {
+				success: false,
+				message: `Couldn't complete "${task}" — the model kept choosing "${action.tool}". Try rephrasing.`,
+				steps: step
+			};
+		}
 		if (action.tool === "click_element") {
 			const idx = action.params.index;
 			const targetEl = pageData.elements.find((e) => e.index === idx);
@@ -34251,11 +35478,29 @@ async function runLoop(task, callbacks = {}) {
 			}
 		}
 		callbacks.onStatus?.("acting");
-		let result = await sendToContentTab(tabId, {
-			type: MessageType.EXECUTE_ACTION,
-			tool: action.tool,
-			params: action.params
-		});
+		let result;
+		try {
+			result = await sendToContentTab(tabId, {
+				type: MessageType.EXECUTE_ACTION,
+				tool: action.tool,
+				params: action.params
+			});
+		} catch (err) {
+			const errText = String(err).toLowerCase();
+			const isChannelClosed = errText.includes("receiving end does not exist") || errText.includes("message port closed") || errText.includes("port closed");
+			if (action.tool === "click_element" && isChannelClosed) {
+				const clickIdx = action.params.index;
+				const openedLabel = (clickIdx !== void 0 ? pageData.elements.find((e) => e.index === clickIdx) : void 0)?.text || "element";
+				console.log(`[ScreenAgent:loop] Channel closed on click "${openedLabel}" — treating as navigation success`);
+				callbacks.onStatus?.("done");
+				return {
+					success: true,
+					message: `Opened ${openedLabel}.`,
+					steps: step
+				};
+			}
+			throw err;
+		}
 		if (!result.success && result.message === "Element is not a fillable text field" && (action.tool === "search" || action.tool === "input_text")) {
 			const chosenIndex = action.params.index;
 			const correctedIndex = findFillableCandidate(pageData.elements);
@@ -34272,10 +35517,21 @@ async function runLoop(task, callbacks = {}) {
 				console.log(`[ScreenAgent:loop] Correction result:`, result);
 			}
 		}
+		lastActionEndMs = Date.now();
 		callbacks.onStep?.(step, action, result);
+		const historyParams = { ...action.params };
+		if (action.tool === "click_element") {
+			const clickIdx = historyParams.index;
+			const clickedEl = clickIdx !== void 0 ? pageData.elements.find((e) => e.index === clickIdx) : void 0;
+			if (clickedEl) historyParams._clickLabel = clickedEl.text;
+		}
+		callbacks.onTraceStep?.({
+			label: makeTraceLabel(action.tool, historyParams, result),
+			status: result.success ? "done" : "error"
+		});
 		history.push({
 			tool: action.tool,
-			params: action.params,
+			params: historyParams,
 			result
 		});
 		if (result.success && action.tool === "search") {
@@ -34339,6 +35595,12 @@ var STATUS_TEXT = {
 	acting: "Performing action...",
 	done: ""
 };
+var PHASE_TEXT = {
+	observing: "Reading page…",
+	thinking: "Thinking…",
+	acting: "Acting on page…",
+	done: ""
+};
 function useLoop() {
 	const { announce } = useAnnounce();
 	return { submit: (0, import_react.useCallback)(async (utterance) => {
@@ -34348,17 +35610,33 @@ function useLoop() {
 			role: "user",
 			text: utterance
 		});
+		state.clearTrace();
 		announce(`Processing: ${utterance}`);
 		let result;
 		try {
 			result = await runLoop(utterance, {
 				onStatus: (status) => {
 					useStore.getState().updateLoopStatus(status === "done" ? "idle" : status);
+					useStore.getState().setCurrentPhase(PHASE_TEXT[status] ?? "");
 					const msg = STATUS_TEXT[status];
 					if (msg) announce(msg);
 				},
 				onStep: (_step, _action, res) => {
 					if (!res.success) announce(`Could not complete step: ${res.message}`);
+				},
+				onTraceStep: (traceStep) => {
+					useStore.getState().addTraceStep(traceStep);
+					if (traceStep.status === "done") {
+						const region = document.getElementById("announce-region");
+						if (region) {
+							region.textContent = "";
+							requestAnimationFrame(() => {
+								requestAnimationFrame(() => {
+									region.textContent = traceStep.label;
+								});
+							});
+						}
+					}
 				}
 			});
 		} catch (err) {
@@ -34369,6 +35647,7 @@ function useLoop() {
 			};
 		} finally {
 			useStore.getState().updateLoopStatus("idle");
+			useStore.getState().setCurrentPhase("");
 		}
 		const { addMessage, srMode } = useStore.getState();
 		addMessage({
@@ -34378,191 +35657,6 @@ function useLoop() {
 		if (srMode) writeAssertive(result.message);
 		else speak(result.message);
 	}, [announce]) };
-}
-//#endregion
-//#region src/ui/sidepanel/components/emptyStateData.ts
-var EXAMPLE_GROUPS = [
-	{
-		group: "Read the page",
-		headingId: "eg-read",
-		commands: ["What is this page about?", "What are the main sections?"]
-	},
-	{
-		group: "Navigate",
-		headingId: "eg-nav",
-		commands: ["Go to the history section"]
-	},
-	{
-		group: "Take action",
-		headingId: "eg-act",
-		commands: ["Click log in", "Search for wireless headphones"]
-	}
-];
-var KEYBOARD_HINT = "Press Alt+Shift+Q to speak anytime";
-//#endregion
-//#region node_modules/react/cjs/react-jsx-runtime.production.js
-/**
-* @license React
-* react-jsx-runtime.production.js
-*
-* Copyright (c) Meta Platforms, Inc. and affiliates.
-*
-* This source code is licensed under the MIT license found in the
-* LICENSE file in the root directory of this source tree.
-*/
-var require_react_jsx_runtime_production = /* @__PURE__ */ __commonJSMin(((exports) => {
-	var REACT_ELEMENT_TYPE = Symbol.for("react.transitional.element");
-	function jsxProd(type, config, maybeKey) {
-		var key = null;
-		void 0 !== maybeKey && (key = "" + maybeKey);
-		void 0 !== config.key && (key = "" + config.key);
-		if ("key" in config) {
-			maybeKey = {};
-			for (var propName in config) "key" !== propName && (maybeKey[propName] = config[propName]);
-		} else maybeKey = config;
-		config = maybeKey.ref;
-		return {
-			$$typeof: REACT_ELEMENT_TYPE,
-			type,
-			key,
-			ref: void 0 !== config ? config : null,
-			props: maybeKey
-		};
-	}
-	exports.jsx = jsxProd;
-	exports.jsxs = jsxProd;
-}));
-//#endregion
-//#region src/ui/sidepanel/components/EmptyState.tsx
-var import_jsx_runtime = (/* @__PURE__ */ __commonJSMin(((exports, module) => {
-	module.exports = require_react_jsx_runtime_production();
-})))();
-function EmptyState({ onSubmit }) {
-	const loopStatus = useStore((s) => s.loopStatus);
-	const isDisabled = useStore((s) => s.modelStatus) !== "ready" || loopStatus === "observing" || loopStatus === "thinking" || loopStatus === "acting";
-	return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", {
-		"aria-label": "Getting started",
-		className: "flex flex-col items-center gap-6 px-4 pt-8 pb-6 w-full",
-		children: [
-			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-				className: "flex flex-col items-center gap-3 text-center",
-				children: [
-					/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-						"aria-hidden": "true",
-						className: "w-11 h-11 rounded-full bg-green-900 border border-green-600 flex items-center justify-center text-green-300 text-lg select-none",
-						children: "◎"
-					}),
-					/* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", {
-						className: "text-white font-semibold text-lg tracking-tight",
-						children: "Screen Agent"
-					}),
-					/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
-						className: "text-gray-400 text-sm leading-snug max-w-xs",
-						children: "Control and read any page by voice or text. Try one of these:"
-					})
-				]
-			}),
-			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-				className: "w-full flex flex-col gap-5",
-				children: EXAMPLE_GROUPS.map(({ group, headingId, commands }) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-					className: "flex flex-col gap-1.5",
-					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", {
-						id: headingId,
-						className: "text-[10px] font-semibold text-gray-500 uppercase tracking-widest px-1",
-						children: group
-					}), commands.map((cmd) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
-						type: "button",
-						onClick: () => {
-							onSubmit(cmd);
-						},
-						disabled: isDisabled,
-						"aria-describedby": headingId,
-						className: [
-							"w-full text-left px-3 py-2.5 rounded-lg border text-sm transition-colors",
-							"focus:outline-none focus:ring-2 focus:ring-green-400 focus:ring-offset-1",
-							"focus:ring-offset-gray-900 min-h-[40px]",
-							isDisabled ? "border-gray-700 bg-gray-800/50 text-gray-500 cursor-not-allowed opacity-60" : "border-gray-700 bg-gray-800 text-gray-100 hover:bg-gray-700 hover:border-gray-500 cursor-pointer"
-						].join(" "),
-						children: cmd
-					}, cmd))]
-				}, group))
-			}),
-			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
-				className: "text-[11px] text-gray-500 text-center leading-relaxed",
-				children: KEYBOARD_HINT.split("Alt+Shift+Q").map((part, i, arr) => i < arr.length - 1 ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_react.Fragment, { children: [part, /* @__PURE__ */ (0, import_jsx_runtime.jsx)("kbd", {
-					className: "px-1.5 py-0.5 mx-0.5 rounded bg-gray-800 border border-gray-600 text-gray-300 font-mono text-[10px]",
-					children: "Alt+Shift+Q"
-				})] }, i) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_react.Fragment, { children: part }, i))
-			})
-		]
-	});
-}
-//#endregion
-//#region src/ui/sidepanel/components/Chat.tsx
-var STATUS_LABEL = {
-	observing: "Reading page…",
-	thinking: "Thinking…",
-	acting: "Acting on page…"
-};
-function Chat() {
-	const messages = useStore((s) => s.messages);
-	const loopStatus = useStore((s) => s.loopStatus);
-	const srMode = useStore((s) => s.srMode);
-	const { submit } = useLoop();
-	const bottomRef = (0, import_react.useRef)(null);
-	const latestAssistantRef = (0, import_react.useRef)(null);
-	(0, import_react.useEffect)(() => {
-		bottomRef.current?.scrollIntoView({ behavior: "smooth" });
-	}, [messages.length, loopStatus]);
-	(0, import_react.useEffect)(() => {
-		if (!srMode) return;
-		if (messages[messages.length - 1]?.role !== "assistant") return;
-		const id = setTimeout(() => {
-			latestAssistantRef.current?.focus();
-		}, 100);
-		return () => clearTimeout(id);
-	}, [messages.length, srMode]);
-	const statusLabel = STATUS_LABEL[loopStatus] ?? "";
-	return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-		className: "flex flex-col flex-1 overflow-y-auto p-3 gap-3 min-h-0",
-		children: [
-			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-				id: "announce-region",
-				role: "status",
-				"aria-live": "polite",
-				"aria-atomic": "true",
-				className: "sr-only"
-			}),
-			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-				id: "assertive-region",
-				role: "alert",
-				"aria-live": "assertive",
-				"aria-atomic": "true",
-				className: "sr-only"
-			}),
-			messages.length === 0 ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(EmptyState, { onSubmit: submit }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ul", {
-				role: "log",
-				"aria-label": "Conversation",
-				className: "flex flex-col gap-3 list-none p-0 m-0",
-				children: messages.map((msg, i) => {
-					const isLatestAssistant = msg.role === "assistant" && i === messages.length - 1;
-					return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("li", {
-						ref: isLatestAssistant ? latestAssistantRef : null,
-						tabIndex: isLatestAssistant && srMode ? -1 : void 0,
-						"aria-label": msg.role === "user" ? `You said: ${msg.text}` : `Screen Agent: ${msg.text}`,
-						className: msg.role === "user" ? "self-end max-w-[85%] rounded-2xl rounded-br-sm px-3 py-2 bg-blue-700 text-white text-sm" : "self-start max-w-[85%] rounded-2xl rounded-bl-sm px-3 py-2 bg-gray-700 text-gray-100 text-sm",
-						children: msg.text
-					}, msg.id);
-				})
-			}),
-			statusLabel && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
-				"aria-live": "polite",
-				className: "self-start text-xs text-green-400 italic animate-pulse",
-				children: statusLabel
-			}),
-			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { ref: bottomRef })
-		]
-	});
 }
 //#endregion
 //#region src/ui/sidepanel/hooks/useVoice.ts
@@ -34576,51 +35670,155 @@ function useVoice() {
 	const [transcript, setTranscript] = (0, import_react.useState)("");
 	const [error, setError] = (0, import_react.useState)(null);
 	const recRef = (0, import_react.useRef)(null);
+	const startListening = (0, import_react.useCallback)(() => {
+		const rec = makeSpeechRec();
+		if (!rec) {
+			setError("Speech recognition is not available in this browser.");
+			return;
+		}
+		rec.continuous = false;
+		rec.interimResults = false;
+		rec.lang = "en-US";
+		rec.onresult = (event) => {
+			setTranscript(event.results.item(0).item(0).transcript.trim());
+			setIsListening(false);
+		};
+		rec.onerror = (event) => {
+			if (event.error === "not-allowed" || event.error === "service-not-allowed") setError("Microphone access needed. Allow microphone permission to use voice input.");
+			else setError(`Speech error: ${event.error}`);
+			setIsListening(false);
+		};
+		rec.onend = () => setIsListening(false);
+		recRef.current = rec;
+		rec.start();
+		setIsListening(true);
+		setError(null);
+	}, []);
+	const stopListening = (0, import_react.useCallback)(() => {
+		recRef.current?.stop();
+		setIsListening(false);
+	}, []);
 	return {
 		isListening,
-		startListening: (0, import_react.useCallback)(() => {
-			const rec = makeSpeechRec();
-			if (!rec) {
-				setError("Speech recognition is not available in this browser.");
-				return;
-			}
-			rec.continuous = false;
-			rec.interimResults = false;
-			rec.lang = "en-US";
-			rec.onresult = (event) => {
-				setTranscript(event.results.item(0).item(0).transcript.trim());
-				setIsListening(false);
-			};
-			rec.onerror = (event) => {
-				setError(`Speech error: ${event.error}`);
-				setIsListening(false);
-			};
-			rec.onend = () => setIsListening(false);
-			recRef.current = rec;
-			rec.start();
-			setIsListening(true);
-			setError(null);
-		}, []),
-		stopListening: (0, import_react.useCallback)(() => {
-			recRef.current?.stop();
-			setIsListening(false);
-		}, []),
+		startListening,
+		stopListening,
+		toggleListening: (0, import_react.useCallback)(() => {
+			if (isListening) stopListening();
+			else startListening();
+		}, [
+			isListening,
+			startListening,
+			stopListening
+		]),
 		transcript,
 		error
 	};
 }
 //#endregion
+//#region src/ui/sidepanel/hooks/useMicPermission.ts
+function useMicPermission() {
+	const [perm, setPerm] = (0, import_react.useState)("unknown");
+	(0, import_react.useEffect)(() => {
+		if (!navigator.permissions) return;
+		navigator.permissions.query({ name: "microphone" }).then((status) => {
+			setPerm(status.state);
+			status.addEventListener("change", () => setPerm(status.state));
+		}).catch(() => setPerm("unknown"));
+	}, []);
+	return perm;
+}
+//#endregion
 //#region src/ui/sidepanel/components/Input.tsx
+function MicIcon() {
+	return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("svg", {
+		viewBox: "0 0 24 24",
+		width: 20,
+		height: 20,
+		fill: "none",
+		stroke: "currentColor",
+		strokeWidth: 1.75,
+		strokeLinecap: "round",
+		strokeLinejoin: "round",
+		"aria-hidden": "true",
+		focusable: "false",
+		children: [
+			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("rect", {
+				x: "9",
+				y: "2",
+				width: "6",
+				height: "11",
+				rx: "3"
+			}),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", { d: "M5 10a7 7 0 0 0 14 0" }),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("line", {
+				x1: "12",
+				y1: "17",
+				x2: "12",
+				y2: "21"
+			}),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("line", {
+				x1: "8",
+				y1: "21",
+				x2: "16",
+				y2: "21"
+			})
+		]
+	});
+}
+function MicOffIcon() {
+	return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("svg", {
+		viewBox: "0 0 24 24",
+		width: 20,
+		height: 20,
+		fill: "none",
+		stroke: "currentColor",
+		strokeWidth: 1.75,
+		strokeLinecap: "round",
+		strokeLinejoin: "round",
+		"aria-hidden": "true",
+		focusable: "false",
+		children: [
+			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("rect", {
+				x: "9",
+				y: "2",
+				width: "6",
+				height: "11",
+				rx: "3"
+			}),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", { d: "M5 10a7 7 0 0 0 14 0" }),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("line", {
+				x1: "12",
+				y1: "17",
+				x2: "12",
+				y2: "21"
+			}),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("line", {
+				x1: "8",
+				y1: "21",
+				x2: "16",
+				y2: "21"
+			}),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("line", {
+				x1: "3",
+				y1: "3",
+				x2: "21",
+				y2: "21"
+			})
+		]
+	});
+}
 function Input() {
 	const [text, setText] = (0, import_react.useState)("");
 	const loopStatus = useStore((s) => s.loopStatus);
 	const modelStatus = useStore((s) => s.modelStatus);
 	const { submit } = useLoop();
-	const { isListening, startListening, transcript, error } = useVoice();
+	const { isListening, toggleListening, transcript, error } = useVoice();
+	const micPerm = useMicPermission();
 	const submittedTranscript = (0, import_react.useRef)("");
 	const textRef = (0, import_react.useRef)(null);
 	const isBusy = loopStatus === "observing" || loopStatus === "thinking" || loopStatus === "acting";
 	const isDisabled = modelStatus !== "ready" || isBusy;
+	const micDenied = micPerm === "denied";
 	(0, import_react.useEffect)(() => {
 		if (transcript && transcript !== submittedTranscript.current && !isDisabled) {
 			submittedTranscript.current = transcript;
@@ -34641,6 +35839,13 @@ function Input() {
 	function handleKeyDown(e) {
 		if (e.key === "Enter") handleSend();
 	}
+	const micBtnDisabled = !isListening && (isDisabled || micDenied);
+	const micLabel = isListening ? "Stop voice input" : micDenied ? "Microphone access needed" : "Start voice input";
+	const micBtnCls = [
+		"flex-none w-10 h-10 rounded-full flex items-center justify-center",
+		"transition-colors focus:outline-none focus:ring-2 focus:ring-green-400",
+		isListening ? "bg-green-500 text-white animate-pulse" : micDenied ? "bg-gray-700 text-gray-500 opacity-60 cursor-not-allowed" : isDisabled ? "bg-gray-700 text-gray-500 cursor-not-allowed opacity-50" : "bg-gray-700 text-gray-300 hover:bg-gray-600 active:bg-gray-500"
+	].join(" ");
 	return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 		className: "flex flex-col gap-1 px-3 py-3 border-t border-gray-700 bg-gray-900",
 		children: [error && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
@@ -34653,19 +35858,12 @@ function Input() {
 				/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
 					id: "btn-voice",
 					type: "button",
-					onClick: startListening,
-					disabled: isDisabled,
-					"aria-label": isListening ? "Listening… click to stop" : isDisabled ? "Voice input unavailable" : "Start voice input",
+					onClick: toggleListening,
+					disabled: micBtnDisabled,
+					"aria-label": micLabel,
 					"aria-pressed": isListening,
-					className: [
-						"flex-none w-10 h-10 rounded-full flex items-center justify-center text-lg",
-						"transition-colors focus:outline-none focus:ring-2 focus:ring-green-400",
-						isListening ? "bg-green-500 text-white animate-pulse" : isDisabled ? "bg-gray-700 text-gray-500 cursor-not-allowed" : "bg-gray-700 text-gray-300 hover:bg-gray-600"
-					].join(" "),
-					children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-						"aria-hidden": "true",
-						children: "🎤"
-					})
+					className: micBtnCls,
+					children: micDenied ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(MicOffIcon, {}) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(MicIcon, {})
 				}),
 				/* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
 					id: "chat-input",
@@ -34692,7 +35890,7 @@ function Input() {
 					className: [
 						"flex-none w-10 h-10 rounded-full flex items-center justify-center text-lg",
 						"transition-colors focus:outline-none focus:ring-2 focus:ring-green-400",
-						isDisabled || !text.trim() ? "bg-gray-700 text-gray-500 cursor-not-allowed" : "bg-green-600 text-white hover:bg-green-500"
+						isDisabled || !text.trim() ? "bg-gray-700 text-gray-500 cursor-not-allowed" : "bg-green-600 text-white hover:bg-green-500 active:bg-green-700"
 					].join(" "),
 					children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
 						"aria-hidden": "true",
@@ -34705,17 +35903,6 @@ function Input() {
 }
 //#endregion
 //#region src/ui/sidepanel/components/Toolbar.tsx
-function useMicPermission() {
-	const [perm, setPerm] = (0, import_react.useState)("unknown");
-	(0, import_react.useEffect)(() => {
-		if (!navigator.permissions) return;
-		navigator.permissions.query({ name: "microphone" }).then((status) => {
-			setPerm(status.state);
-			status.addEventListener("change", () => setPerm(status.state));
-		}).catch(() => setPerm("unknown"));
-	}, []);
-	return perm;
-}
 function Dot({ color }) {
 	return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
 		"aria-hidden": "true",
@@ -34914,7 +36101,7 @@ function Toolbar() {
 							"aria-valuemax": 2.5,
 							"aria-valuenow": ttsRate,
 							"aria-valuetext": `${ttsRate.toFixed(1)} times normal`,
-							className: "flex-1 accent-violet-500 disabled:opacity-40 min-w-0"
+							className: "flex-1 accent-[#185FA5] disabled:opacity-40 min-w-0"
 						}),
 						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
 							className: "text-[10px] text-gray-300 w-7 text-right tabular-nums flex-none",
@@ -34940,6 +36127,7 @@ function Toolbar() {
 }
 //#endregion
 //#region src/ui/sidepanel/App.tsx
+var VERSION = "0.1";
 function App() {
 	const setModelStatus = useStore((s) => s.setModelStatus);
 	const toggleSRMode = useStore((s) => s.toggleSRMode);
@@ -34955,7 +36143,7 @@ function App() {
 	(0, import_react.useEffect)(() => {
 		function handleCommand(msg) {
 			switch (msg.type) {
-				case "ACTIVATE_VOICE":
+				case "OPEN_MIC":
 					document.getElementById("btn-voice")?.click();
 					break;
 				case "OPEN_QNA":
@@ -34964,6 +36152,18 @@ function App() {
 				case "TOGGLE_SR_MODE":
 					toggleSRMode();
 					break;
+				case MessageType.PAGE_NAVIGATED: {
+					const { tabId } = msg;
+					chrome.tabs.query({
+						active: true,
+						currentWindow: true
+					}, (tabs) => {
+						if (tabId !== void 0 && tabs[0]?.id !== tabId) return;
+						const { loopStatus } = useStore.getState();
+						if (loopStatus === "idle") chrome.runtime.sendMessage({ type: MessageType.EXTRACT_PAGE }).catch(() => {});
+					});
+					break;
+				}
 			}
 		}
 		const listener = (msg) => {
@@ -34975,9 +36175,22 @@ function App() {
 	return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 		className: "flex flex-col h-screen bg-gray-900 text-white overflow-hidden",
 		children: [
+			/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Header, {}),
 			/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Chat, {}),
 			/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Input, {}),
-			/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Toolbar, {})
+			/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Toolbar, {}),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("footer", {
+				className: "flex items-center justify-center px-3 py-1.5 border-t border-gray-800 flex-none",
+				"aria-label": "Screen Agent version information",
+				children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
+					className: "text-[10px] text-gray-600 select-none",
+					children: [
+						"Screen Agent · v",
+						VERSION,
+						" · research build"
+					]
+				})
+			})
 		]
 	});
 }
