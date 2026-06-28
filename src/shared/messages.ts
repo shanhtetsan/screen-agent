@@ -5,6 +5,7 @@ export const MessageType = {
   GET_STATE: 'GET_STATE',
   SCROLL_TO_ELEMENT: 'SCROLL_TO_ELEMENT',
   PAGE_NAVIGATED: 'PAGE_NAVIGATED',
+  TAB_SWITCHED: 'TAB_SWITCHED',
 } as const;
 
 export type MessageTypeName = (typeof MessageType)[keyof typeof MessageType];
@@ -43,10 +44,18 @@ export interface PageNavigatedMessage {
   tabId: number;
 }
 
+// Sent by the background service worker when the user switches to a different tab.
+// The side panel uses this to restore that tab's conversation history.
+export interface TabSwitchedMessage {
+  type: typeof MessageType.TAB_SWITCHED;
+  tabId: number;
+}
+
 export type ChromeMessage =
   | PingMessage
   | ExtractPageMessage
   | ExecuteActionMessage
   | GetStateMessage
   | ScrollToElementMessage
-  | PageNavigatedMessage;
+  | PageNavigatedMessage
+  | TabSwitchedMessage;

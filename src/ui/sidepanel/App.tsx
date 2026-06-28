@@ -7,6 +7,7 @@ import Chat from './components/Chat';
 import Input from './components/Input';
 import Toolbar from './components/Toolbar';
 import * as tts from './tts';
+import { useTabHistory } from './hooks/useTabHistory';
 
 // Build version displayed in the footer.
 // Kept as a constant so it's easy to bump during releases.
@@ -16,6 +17,9 @@ export default function App(): React.ReactElement {
   const setModelStatus = useStore((s) => s.setModelStatus);
   const toggleSRMode = useStore((s) => s.toggleSRMode);
   const initialized = useRef(false);
+
+  // Per-tab conversation history — load on mount, persist on each message, swap on tab switch.
+  useTabHistory();
 
   // One-time init: model load + TTS prefs
   useEffect(() => {

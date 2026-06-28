@@ -77,6 +77,13 @@ chrome.webNavigation.onCompleted.addListener((details) => {
   setTimeout(() => broadcastPageNavigated(tabId, url), 300);
 });
 
+// ── Tab activation → notify side panel ───────────────────────────────────────
+// When the user switches to a different tab, broadcast the new tab ID so the
+// side panel can restore that tab's conversation history from session storage.
+chrome.tabs.onActivated.addListener((activeInfo) => {
+  chrome.runtime.sendMessage({ type: 'TAB_SWITCHED', tabId: activeInfo.tabId }).catch(() => {});
+});
+
 // ── Message relay: side panel → active tab content script ────────────────────
 // Forwards all messages from the side panel to the active tab's content script.
 // Background itself handles keyboard commands above; everything else is relayed.

@@ -33,6 +33,7 @@ interface StoreState {
   currentPhase: string;   // 'Reading page…' | 'Thinking…' | 'Acting…' | ''
 
   addMessage: (msg: Omit<ChatMessage, 'id'>) => void;
+  setMessages: (messages: ChatMessage[]) => void;
   updateLoopStatus: (status: LoopStatusStore) => void;
   setModelStatus: (status: ModelStatusStore) => void;
   setModelProgress: (progress: number) => void;
@@ -58,6 +59,8 @@ export const useStore = create<StoreState>((set, get) => ({
     set((state) => ({
       messages: [...state.messages, { ...msg, id: crypto.randomUUID() }],
     })),
+
+  setMessages: (messages) => set({ messages }),
 
   updateLoopStatus: (loopStatus) => set({ loopStatus }),
   setModelStatus: (modelStatus) => set({ modelStatus }),
