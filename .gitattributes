@@ -1,0 +1,4 @@
+dist/** linguist-generated=true
+dist.zip binary linguist-vendored=true
+pages/**/*.html linguist-generated=true
+*.min.js linguist-generated=true
