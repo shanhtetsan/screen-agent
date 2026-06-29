@@ -1,19 +1,18 @@
 import { useCallback } from 'react';
 import { useStore } from '../store';
 
-// Writes to the #announce-region (polite) for status messages.
-// In SR mode, status messages are silenced — the screen reader is already
-// narrating; we don't want "Thinking…" cluttering the SR announcement stream.
-// Only final answers are delivered (see useLoop → writeAssertive).
+// Writes to the #announce-region (polite) for loop-internal status chatter.
+// Suppressed in SR mode — the screen reader is already narrating focus/state,
+// and repeating "Thinking…" / "Reading the page…" clutters the SR stream.
+// For lifecycle events that SR users MUST hear, use writePolite() instead.
 export function useAnnounce() {
   const srMode = useStore((s) => s.srMode);
 
   const announce = useCallback(
     (text: string) => {
-      if (srMode) return; // SR mode: status messages suppressed
+      if (srMode) return; // SR mode: chatty status suppressed
       const region = document.getElementById('announce-region');
       if (!region) return;
-      // Double-RAF ensures re-announcement of identical text across browsers
       region.textContent = '';
       requestAnimationFrame(() => {
         requestAnimationFrame(() => {
@@ -27,12 +26,21 @@ export function useAnnounce() {
   return { announce };
 }
 
-// Writes to the #assertive-region (assertive) — used in SR mode for actual answers.
-// Called directly (not as a hook) from useLoop after message delivery.
+// Unconditional polite announcement — always reaches the SR regardless of SR mode.
+// Use for lifecycle events (model load, task start, step outcomes, completion).
+// Clears then writes so identical consecutive messages retrigger the live region.
+export function writePolite(text: string): void {
+  const region = document.getElementById('announce-region');
+  if (!region) return;
+  region.textContent = '';
+  setTimeout(() => { region.textContent = text; }, 50);
+}
+
+// Writes to the #assertive-region (assertive) — used for answers and errors.
+// Assertive preempts whatever the SR is currently reading, so use sparingly.
 export function writeAssertive(text: string): void {
   const region = document.getElementById('assertive-region');
   if (!region) return;
-  // Clear first so identical consecutive messages still trigger the announcement
   region.textContent = '';
   setTimeout(() => { region.textContent = text; }, 50);
 }

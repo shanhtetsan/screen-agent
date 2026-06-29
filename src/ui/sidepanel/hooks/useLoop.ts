@@ -1,7 +1,7 @@
 import { useCallback } from 'react';
 import { runLoop } from '../../../agent/loop';
 import { useStore } from '../store';
-import { useAnnounce, writeAssertive } from './useAnnounce';
+import { useAnnounce, writePolite, writeAssertive } from './useAnnounce';
 import * as tts from '../tts';
 import type { LoopStatus } from '../../../agent/loop';
 
@@ -29,7 +29,7 @@ export function useLoop() {
 
       state.addMessage({ role: 'user', text: utterance });
       state.clearTrace();
-      announce(`Processing: ${utterance}`);
+      writePolite('Working on it.');
 
       let result;
       try {
@@ -41,22 +41,13 @@ export function useLoop() {
             if (msg) announce(msg);
           },
           onStep: (_step, _action, res) => {
-            if (!res.success) announce(`Could not complete step: ${res.message}`);
+            if (!res.success) writePolite(`Could not complete: ${res.message}`);
           },
           onTraceStep: (traceStep) => {
             useStore.getState().addTraceStep(traceStep);
-            if (traceStep.status === 'done') {
-              // Announce each successful step so BLV users hear real-time progress.
-              // Written directly to the announce region (bypasses SR-mode suppression
-              // in useAnnounce) so it works regardless of SR mode.
-              const region = document.getElementById('announce-region');
-              if (region) {
-                region.textContent = '';
-                requestAnimationFrame(() => {
-                  requestAnimationFrame(() => { region.textContent = traceStep.label; });
-                });
-              }
-            }
+            // Announce every completed step (success or error) so BLV users hear
+            // real-time progress. writePolite bypasses SR-mode suppression.
+            writePolite(traceStep.label);
           },
         });
       } catch (err) {

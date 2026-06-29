@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { useStore } from '../store';
-import { useAnnounce } from '../hooks/useAnnounce';
+import { useAnnounce, writePolite } from '../hooks/useAnnounce';
 import { useMicPermission, type PermState } from '../hooks/useMicPermission';
 import * as tts from '../tts';
 
@@ -122,6 +122,8 @@ export default function Toolbar(): React.ReactElement {
   }, []);
 
   // Model load progress — ported from ModelStatus.tsx
+  // Uses writePolite (not announce) so lifecycle announcements always reach the SR,
+  // even when the user has SR mode on.
   useEffect(() => {
     function onProgress(e: Event) {
       const { progress } = (e as CustomEvent<{ progress: number; text: string }>).detail;
@@ -131,29 +133,32 @@ export default function Toolbar(): React.ReactElement {
         lastBucket.current = bucket;
         if (progress >= 1) {
           setModelStatus('ready');
-          announce('AI model ready. You can now speak or type your command.');
+          writePolite('Screen Agent is ready.');
+        } else if (lastBucket.current === 0) {
+          writePolite('Downloading the language model. This may take a few minutes.');
         } else {
-          announce(`Loading AI model: ${Math.round(progress * 100)}%`);
+          writePolite(`Model download ${bucket * 25} percent.`);
         }
       }
     }
     window.addEventListener('llm:progress', onProgress);
     return () => window.removeEventListener('llm:progress', onProgress);
-  }, [setModelStatus, setModelProgress, announce]);
+  }, [setModelStatus, setModelProgress]);
 
-  // Announce microphone permission changes (only transitions, not initial state)
+  // Announce microphone permission changes (only transitions, not initial state).
+  // writePolite so SR-mode users hear these lifecycle events.
   useEffect(() => {
     if (prevMicRef.current === 'unknown') {
       prevMicRef.current = micPerm;
       return;
     }
     if (micPerm === 'granted' && prevMicRef.current !== 'granted') {
-      announce('Microphone access granted. Voice input is now available.');
+      writePolite('Microphone access granted. Voice input is now available.');
     } else if (micPerm === 'denied' && prevMicRef.current !== 'denied') {
-      announce('Microphone access denied. Voice input will not work.');
+      writePolite('Microphone access denied. Voice input will not work.');
     }
     prevMicRef.current = micPerm;
-  }, [micPerm, announce]);
+  }, [micPerm]);
 
   // ── Derived state ─────────────────────────────────────────────────────────
 

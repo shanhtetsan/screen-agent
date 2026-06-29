@@ -3,6 +3,7 @@ import { useStore } from '../store';
 import { useLoop } from '../hooks/useLoop';
 import { useVoice } from '../hooks/useVoice';
 import { useMicPermission } from '../hooks/useMicPermission';
+import { writePolite } from '../hooks/useAnnounce';
 
 // ── Mic SVG icons (Tabler outline style, 24×24 viewBox) ───────────────────────
 
@@ -80,6 +81,17 @@ export default function Input(): React.ReactElement {
       void submit(transcript);
     }
   }, [transcript, isDisabled, submit]);
+
+  // Announce voice recognition state changes so BLV users know when the mic is live.
+  const prevListeningRef = useRef(false);
+  useEffect(() => {
+    if (isListening && !prevListeningRef.current) {
+      writePolite('Listening.');
+    } else if (!isListening && prevListeningRef.current && !error) {
+      writePolite('Stopped listening.');
+    }
+    prevListeningRef.current = isListening;
+  }, [isListening, error]);
 
   function handleSend() {
     const trimmed = text.trim();
