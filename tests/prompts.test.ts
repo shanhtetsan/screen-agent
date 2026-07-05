@@ -56,6 +56,33 @@ describe('getSystemPrompt — action guidance sections', () => {
     expect(getSystemPrompt()).toContain('NAVIGATING TO SECTIONS');
   });
 
+  it('contains high-priority navigation vs information intent guidance', () => {
+    const prompt = getSystemPrompt();
+    expect(prompt).toContain('decide whether the user wants to MOVE');
+    expect(prompt).toContain('wants INFORMATION');
+    expect(prompt).toContain('Mentioning a section title alone is NOT sufficient reason to navigate');
+    expect(prompt).toContain('the Q&A system can retrieve that section');
+  });
+
+  it('routes information requests about sections to answer_question', () => {
+    const prompt = getSystemPrompt();
+    expect(prompt).toContain('"tell me about Club career"');
+    expect(prompt).toContain('"summarize Club career"');
+    expect(prompt).toContain('"explain the Club career section"');
+    expect(prompt).toContain('"what are the main sections of this page"');
+    expect(prompt).toContain('answer_question for:');
+  });
+
+  it('contains few-shot examples distinguishing section navigation from section Q&A', () => {
+    const prompt = getSystemPrompt();
+    expect(prompt).toContain('User: Go to Club career.');
+    expect(prompt).toContain('{"tool":"navigate_to_section","params":{"target":"Club career"}}');
+    expect(prompt).toContain('User: Tell me about Club career.');
+    expect(prompt).toContain('{"tool":"answer_question","params":{"question":"Tell me about Club career."}}');
+    expect(prompt).toContain('User: What are the main sections of this page?');
+    expect(prompt).toContain('{"tool":"answer_question","params":{"question":"What are the main sections of this page?"}}');
+  });
+
   it('routes "go to X" on content pages to navigate_to_section, not search', () => {
     const prompt = getSystemPrompt();
     expect(prompt).toContain('navigate_to_section');
@@ -91,6 +118,31 @@ describe('getSystemPrompt — action guidance sections', () => {
   it('instructs done(false) only after trying plausible menus', () => {
     expect(getSystemPrompt()).toContain('Only call done(success:false) AFTER you have opened the plausible menus');
   });
+
+  it('contains a "FIRST CHECK" primacy block positioned before the tool list', () => {
+    const prompt = getSystemPrompt();
+    const firstCheckIdx = prompt.indexOf('FIRST CHECK');
+    const toolListIdx = prompt.indexOf('Available tools');
+    expect(firstCheckIdx).toBeGreaterThan(-1);
+    expect(toolListIdx).toBeGreaterThan(-1);
+    expect(firstCheckIdx).toBeLessThan(toolListIdx);
+  });
+
+  it('FIRST CHECK block tells the model answer_question is the only correct tool for a question', () => {
+    const prompt = getSystemPrompt();
+    expect(prompt).toContain('your ONLY correct tool is answer_question');
+    expect(prompt).toContain('even if you see a search box, a matching link, or a relevant menu item');
+  });
+
+  it('search tool description warns against answering questions with it', () => {
+    const prompt = getSystemPrompt();
+    expect(prompt).toContain('Do NOT use this to answer a question about page content, even if a search box is visible');
+  });
+
+  it('navigate_to_section tool description warns against answering questions with it', () => {
+    const prompt = getSystemPrompt();
+    expect(prompt).toContain('Do NOT use this to answer a question about a section — use answer_question instead');
+  });
 });
 
 describe('assembleUserPrompt — step-0 navigation hint', () => {
@@ -115,6 +167,22 @@ describe('assembleUserPrompt — step-0 navigation hint', () => {
     expect(out).not.toContain('<note>');
   });
 
+  it('does NOT add menu hint for information requests that mention sections', () => {
+    const questions = [
+      'tell me about Club career',
+      'tell me more about the Club career section',
+      'explain the Club career section',
+      'summarize Club career',
+      'what are the main sections of this page',
+      'find information about Club career',
+    ];
+
+    for (const task of questions) {
+      const out = assembleUserPrompt({ task, history: [], elements });
+      expect(out).not.toContain('<note>');
+    }
+  });
+
   it('does NOT add menu hint on steps after the first (history present)', () => {
     const history = [{
       tool: 'click_element',
@@ -125,6 +193,49 @@ describe('assembleUserPrompt — step-0 navigation hint', () => {
     expect(out).not.toContain('<note>');
     // step_context is present instead
     expect(out).toContain('<step_context>');
+  });
+});
+
+describe('assembleUserPrompt — information-request <hint> reinforcement', () => {
+  const elements = [
+    { index: 0, tag: 'button', text: 'Search', type: null, role: null, ref: null as unknown as Element },
+  ];
+
+  it('adds the <hint> block for information-style tasks', () => {
+    const infoTasks = [
+      'what is this page about',
+      'summarize this page',
+      'how many sections does this page have?',
+      'where was Lille Ship constructed?',
+      'what are the main sections of this page?',
+    ];
+    for (const task of infoTasks) {
+      const out = assembleUserPrompt({ task, history: [], elements });
+      expect(out).toContain('<hint>');
+      expect(out).toContain('You MUST use answer_question');
+    }
+  });
+
+  it('does NOT add the <hint> block for action-style tasks', () => {
+    const actionTasks = [
+      'go to grades',
+      'click submit',
+      'search for test query',
+    ];
+    for (const task of actionTasks) {
+      const out = assembleUserPrompt({ task, history: [], elements });
+      expect(out).not.toContain('<hint>');
+    }
+  });
+
+  it('reinforces the <hint> on later steps too, not just step 0', () => {
+    const history = [{
+      tool: 'search',
+      params: { index: 0, query: 'Lille Ship' },
+      result: { success: false, message: 'Element is not a fillable text field' },
+    }];
+    const out = assembleUserPrompt({ task: 'where was Lille Ship constructed?', history, elements });
+    expect(out).toContain('<hint>');
   });
 });
 

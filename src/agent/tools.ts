@@ -116,11 +116,20 @@ export function parseAction(text: string): AgentAction {
   try {
     const stripped = text.replace(/```(?:json)?[\w]*/g, '').trim();
 
+    // Phase 0 — chained actions: the model sometimes emits multiple objects
+    // back-to-back ({"tool":...}>{"tool":...} or {"tool":...}{"tool":...}).
+    // jsonrepair throws outright when handed more than one top-level value,
+    // so truncate at the first inter-object boundary before repairing —
+    // otherwise a malformed FIRST object combined with a chained second one
+    // fails repair entirely instead of recovering the first action.
+    const chainBoundary = stripped.search(/}\s*>?\s*\{/);
+    const candidate = chainBoundary === -1 ? stripped : stripped.slice(0, chainBoundary + 1);
+
     // Phase 1 — targeted fix for Qwen's most common malformation:
     // missing closing quote on numeric-valued keys.
     //   {"index: 17}  →  {"index": 17}
     // Matches: after { or , (key position), "word: digits → "word": digits.
-    const patched = stripped.replace(/([{,]\s*)"(\w+):\s*(\d+)/g, '$1"$2": $3');
+    const patched = candidate.replace(/([{,]\s*)"(\w+):\s*(\d+)/g, '$1"$2": $3');
 
     // Phase 2 — general repair: trailing commas, unquoted keys, single quotes.
     const repaired = jsonrepair(patched);

@@ -30,10 +30,16 @@ export function useAnnounce() {
 // Use for lifecycle events (model load, task start, step outcomes, completion).
 // Clears then writes so identical consecutive messages retrigger the live region.
 export function writePolite(text: string): void {
+  console.log('[SA:announce] writePolite called:', text, 'at', Date.now());
   const region = document.getElementById('announce-region');
+  console.log('[SA:announce] region found:', region, 'outerHTML:', region?.outerHTML);
   if (!region) return;
   region.textContent = '';
-  setTimeout(() => { region.textContent = text; }, 50);
+  setTimeout(() => {
+    console.log('[SA:announce] setTimeout fired, setting text:', text, 'at', Date.now());
+    region.textContent = text;
+    console.log('[SA:announce] region textContent after set:', region.textContent);
+  }, 50);
 }
 
 // Writes to the #assertive-region (assertive) — used for answers and errors.

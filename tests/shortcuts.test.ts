@@ -6,10 +6,14 @@
  * App-level handler dispatches to the right callback.
  *
  * Shortcuts summary (mirrors manifest.json commands):
- *   Alt+Shift+S  open-side-panel   — opens the panel (background only, no broadcast)
- *   Alt+Shift+Q  open-qna          — focuses the text input box
- *   Alt+Shift+M  open-mic          — toggles voice input (mic start/stop)
- *   Alt+Shift+R  toggle-sr-mode    — toggles SR (screen reader) mode
+ *   Alt+Shift+S  open-side-panel     — opens the panel (background only, no broadcast)
+ *   Alt+Shift+Q  open-qna            — focuses the text input box
+ *   Alt+Shift+M  open-mic            — toggles voice input (mic start/stop)
+ *   Alt+Shift+R  toggle-sr-mode      — toggles SR (screen reader) mode
+ *   (unbound)    toggle-tts-pause    — pause/resume TTS; no suggested_key since
+ *                                      Chrome caps suggested-key commands at 4 and
+ *                                      the other four already use all of them —
+ *                                      users bind it manually at chrome://extensions/shortcuts
  */
 
 import { describe, it, expect } from 'vitest';
@@ -22,6 +26,7 @@ const PANEL_COMMANDS: Record<string, string> = {
   'open-mic': 'OPEN_MIC',
   'open-qna': 'OPEN_QNA',
   'toggle-sr-mode': 'TOGGLE_SR_MODE',
+  'toggle-tts-pause': 'TOGGLE_TTS_PAUSE',
 };
 
 describe('keyboard command → panel message mapping', () => {
@@ -35,6 +40,10 @@ describe('keyboard command → panel message mapping', () => {
 
   it('toggle-sr-mode maps to TOGGLE_SR_MODE', () => {
     expect(PANEL_COMMANDS['toggle-sr-mode']).toBe('TOGGLE_SR_MODE');
+  });
+
+  it('toggle-tts-pause maps to TOGGLE_TTS_PAUSE', () => {
+    expect(PANEL_COMMANDS['toggle-tts-pause']).toBe('TOGGLE_TTS_PAUSE');
   });
 
   it('open-side-panel is handled separately (no panel broadcast)', () => {
@@ -52,6 +61,7 @@ type CommandHandler = {
   onOpenMic: () => void;
   onOpenQnA: () => void;
   onToggleSRMode: () => void;
+  onToggleTTSPause: () => void;
 };
 
 function handleCommand(
@@ -68,6 +78,9 @@ function handleCommand(
     case 'TOGGLE_SR_MODE':
       handlers.onToggleSRMode();
       return true;
+    case 'TOGGLE_TTS_PAUSE':
+      handlers.onToggleTTSPause();
+      return true;
     default:
       return false;
   }
@@ -80,6 +93,7 @@ describe('App command handler dispatch', () => {
       onOpenMic: () => { called = true; },
       onOpenQnA: () => {},
       onToggleSRMode: () => {},
+      onToggleTTSPause: () => {},
     });
     expect(called).toBe(true);
   });
@@ -90,6 +104,7 @@ describe('App command handler dispatch', () => {
       onOpenMic: () => {},
       onOpenQnA: () => { called = true; },
       onToggleSRMode: () => {},
+      onToggleTTSPause: () => {},
     });
     expect(called).toBe(true);
   });
@@ -100,6 +115,18 @@ describe('App command handler dispatch', () => {
       onOpenMic: () => {},
       onOpenQnA: () => {},
       onToggleSRMode: () => { called = true; },
+      onToggleTTSPause: () => {},
+    });
+    expect(called).toBe(true);
+  });
+
+  it('TOGGLE_TTS_PAUSE triggers onToggleTTSPause (Alt+Shift+P, unbound by default)', () => {
+    let called = false;
+    handleCommand({ type: 'TOGGLE_TTS_PAUSE' }, {
+      onOpenMic: () => {},
+      onOpenQnA: () => {},
+      onToggleSRMode: () => {},
+      onToggleTTSPause: () => { called = true; },
     });
     expect(called).toBe(true);
   });
@@ -109,6 +136,7 @@ describe('App command handler dispatch', () => {
       onOpenMic: () => {},
       onOpenQnA: () => {},
       onToggleSRMode: () => {},
+      onToggleTTSPause: () => {},
     });
     expect(result).toBe(false);
   });
@@ -118,6 +146,7 @@ describe('App command handler dispatch', () => {
       onOpenMic: () => {},
       onOpenQnA: () => {},
       onToggleSRMode: () => {},
+      onToggleTTSPause: () => {},
     });
     expect(result).toBe(false);
   });
@@ -129,11 +158,13 @@ describe('App command handler dispatch', () => {
       onOpenMic: () => micCalls.push('mic'),
       onOpenQnA: () => textCalls.push('text'),
       onToggleSRMode: () => {},
+      onToggleTTSPause: () => {},
     });
     handleCommand({ type: 'OPEN_QNA' }, {
       onOpenMic: () => micCalls.push('mic'),
       onOpenQnA: () => textCalls.push('text'),
       onToggleSRMode: () => {},
+      onToggleTTSPause: () => {},
     });
     expect(micCalls).toEqual(['mic']);
     expect(textCalls).toEqual(['text']);

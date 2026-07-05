@@ -17,20 +17,30 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 const mockSessionGet = vi.fn();
 const mockSessionSet = vi.fn();
+const mockSessionRemove = vi.fn((_: unknown, cb?: () => void) => { cb?.(); });
 const mockLocalGet = vi.fn((_: unknown, cb: (r: Record<string, unknown>) => void) => cb({}));
 const mockLocalSet = vi.fn((_: unknown, cb?: () => void) => { cb?.(); });
+const mockTabsGet = vi.fn();
 
 vi.stubGlobal('chrome', {
   storage: {
-    session: { get: mockSessionGet, set: mockSessionSet },
+    session: { get: mockSessionGet, set: mockSessionSet, remove: mockSessionRemove },
     local:   { get: mockLocalGet,   set: mockLocalSet   },
   },
+  tabs: { get: mockTabsGet },
   runtime: { lastError: null },
   tts: { speak: vi.fn(), stop: vi.fn() },
 });
 
 // Import AFTER stubbing chrome
-import { historyKey, saveTabHistory, loadTabHistory } from '../src/ui/sidepanel/hooks/useTabHistory';
+import {
+  historyKey,
+  saveTabHistory,
+  loadTabHistory,
+  saveTabMeta,
+  listAllTabHistories,
+  clearAllTabHistory,
+} from '../src/ui/sidepanel/hooks/useTabHistory';
 import type { ChatMessage } from '../src/ui/sidepanel/store';
 
 // ── helpers ────────────────────────────────────────────────────────────────────
@@ -290,5 +300,107 @@ describe('new tab (no stored history)', () => {
     const result = await loadTabHistory(100);
     expect(Array.isArray(result)).toBe(true);
     expect(result).toHaveLength(0);
+  });
+});
+
+// ── 9. saveTabMeta ─────────────────────────────────────────────────────────────
+
+describe('saveTabMeta', () => {
+  it('writes domain + a lastUpdated timestamp under a meta key, not the history key', () => {
+    saveTabMeta(7, 'example.com');
+
+    expect(mockSessionSet).toHaveBeenCalledOnce();
+    const [data] = mockSessionSet.mock.calls[0] as [Record<string, unknown>];
+    const key = Object.keys(data)[0];
+    expect(key).not.toBe(historyKey(7));
+    expect(key).toContain('7');
+    const meta = data[key] as { domain: string; lastUpdated: number };
+    expect(meta.domain).toBe('example.com');
+    expect(meta.lastUpdated).toBeGreaterThan(0);
+  });
+});
+
+// ── 10. listAllTabHistories ────────────────────────────────────────────────────
+
+describe('listAllTabHistories', () => {
+  it('joins history + meta entries and sorts by most recently updated', async () => {
+    mockSessionGet.mockImplementationOnce(
+      (_keys: unknown, cb: (r: Record<string, unknown>) => void) => {
+        cb({
+          [historyKey(1)]: makeMessages(['hi']),
+          [historyKey(2)]: makeMessages(['hello']),
+          chat_meta_1: { domain: 'old.com', lastUpdated: 1000 },
+          chat_meta_2: { domain: 'new.com', lastUpdated: 2000 },
+        });
+      },
+    );
+
+    const result = await listAllTabHistories();
+    expect(result).toHaveLength(2);
+    expect(result[0].domain).toBe('new.com');
+    expect(result[1].domain).toBe('old.com');
+  });
+
+  it('requests all session keys (passes null)', async () => {
+    mockSessionGet.mockImplementationOnce(
+      (keys: unknown, cb: (r: Record<string, unknown>) => void) => {
+        expect(keys).toBeNull();
+        cb({});
+      },
+    );
+    await listAllTabHistories();
+  });
+
+  it('skips history entries with no matching meta', async () => {
+    mockSessionGet.mockImplementationOnce(
+      (_keys: unknown, cb: (r: Record<string, unknown>) => void) => {
+        cb({ [historyKey(5)]: makeMessages(['orphaned']) });
+      },
+    );
+    const result = await listAllTabHistories();
+    expect(result).toHaveLength(0);
+  });
+
+  it('skips tabs whose messages array is empty', async () => {
+    mockSessionGet.mockImplementationOnce(
+      (_keys: unknown, cb: (r: Record<string, unknown>) => void) => {
+        cb({
+          [historyKey(3)]: [],
+          chat_meta_3: { domain: 'empty.com', lastUpdated: 500 },
+        });
+      },
+    );
+    const result = await listAllTabHistories();
+    expect(result).toHaveLength(0);
+  });
+});
+
+// ── 11. clearAllTabHistory ─────────────────────────────────────────────────────
+
+describe('clearAllTabHistory', () => {
+  it('removes every history and meta key, leaving unrelated keys alone', async () => {
+    mockSessionGet.mockImplementationOnce(
+      (_keys: unknown, cb: (r: Record<string, unknown>) => void) => {
+        cb({
+          [historyKey(1)]: makeMessages(['hi']),
+          chat_meta_1: { domain: 'a.com', lastUpdated: 1 },
+          some_unrelated_key: 'leave me alone',
+        });
+      },
+    );
+
+    await clearAllTabHistory();
+
+    expect(mockSessionRemove).toHaveBeenCalledOnce();
+    const [removedKeys] = mockSessionRemove.mock.calls[0] as [string[]];
+    expect(removedKeys.sort()).toEqual([historyKey(1), 'chat_meta_1'].sort());
+  });
+
+  it('is a no-op when there is nothing to clear', async () => {
+    mockSessionGet.mockImplementationOnce(
+      (_keys: unknown, cb: (r: Record<string, unknown>) => void) => cb({}),
+    );
+    await clearAllTabHistory();
+    expect(mockSessionRemove).not.toHaveBeenCalled();
   });
 });

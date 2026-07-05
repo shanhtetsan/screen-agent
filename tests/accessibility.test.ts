@@ -275,6 +275,75 @@ describe('model download lifecycle announcements', () => {
   });
 });
 
+// ── 5b. Cached-load fix: WebLLM's own text field distinguishes fetch vs cache ──
+
+describe('cached-load model announcements (no percent spam on repeat opens)', () => {
+  // Mirrors useModelProgressAnnouncer.ts's per-event decision, including the
+  // isFetching branch derived from WebLLM's real progress-event text strings
+  // ("Fetching param cache[...]" vs "Loading model from cache[...]").
+  function progressTextWithSource(
+    progress: number,
+    lastBucket: number,
+    text: string,
+  ): { text: string | null; newBucket: number; isFetching: boolean } {
+    const isFetching = /fetching/i.test(text);
+    const bucket = Math.floor(progress * 4);
+    if (bucket <= lastBucket) return { text: null, newBucket: lastBucket, isFetching };
+
+    if (progress >= 1) {
+      return { text: 'Screen Agent is ready.', newBucket: bucket, isFetching };
+    }
+    if (lastBucket < 0) {
+      return {
+        text: isFetching
+          ? 'Downloading the language model. This may take a few minutes.'
+          : 'Loading Screen Agent.',
+        newBucket: bucket,
+        isFetching,
+      };
+    }
+    if (isFetching) {
+      return { text: `Model download ${bucket * 25} percent.`, newBucket: bucket, isFetching };
+    }
+    return { text: null, newBucket: bucket, isFetching };
+  }
+
+  it('cached load start (text mentions "Loading model from cache") → "Loading Screen Agent."', () => {
+    const { text } = progressTextWithSource(0.05, -1, 'Loading model from cache[1/500]: ');
+    expect(text).toBe('Loading Screen Agent.');
+  });
+
+  it('cached load crossing 25%/50%/75% → no percent announcement at all', () => {
+    expect(progressTextWithSource(0.30, 0, 'Loading model from cache[100/500]: ').text).toBeNull();
+    expect(progressTextWithSource(0.55, 1, 'Loading model from cache[250/500]: ').text).toBeNull();
+    expect(progressTextWithSource(0.80, 2, 'Loading model from cache[400/500]: ').text).toBeNull();
+  });
+
+  it('cached load still announces "ready" at 100%', () => {
+    const { text } = progressTextWithSource(1.0, 3, 'Loading model from cache[500/500]: ');
+    expect(text).toBe('Screen Agent is ready.');
+  });
+
+  it('real download (text mentions "Fetching param cache") still announces percents', () => {
+    const start = progressTextWithSource(0.05, -1, 'Fetching param cache[1/500]: ');
+    expect(start.text).toBe('Downloading the language model. This may take a few minutes.');
+
+    const quarter = progressTextWithSource(0.30, 0, 'Fetching param cache[100/500]: ');
+    expect(quarter.text).toBe('Model download 25 percent.');
+  });
+
+  it('mid-load fallback: cache load unexpectedly starts fetching (e.g. cache evicted) resumes percent announcements', () => {
+    // First event looks like a cached load — no percent shown.
+    const first = progressTextWithSource(0.05, -1, 'Loading model from cache[1/500]: ');
+    expect(first.text).toBe('Loading Screen Agent.');
+
+    // Cache miss mid-load — WebLLM's text switches to "Fetching" on its own;
+    // no separate stall-timer needed since the signal is per-event ground truth.
+    const recovered = progressTextWithSource(0.30, first.newBucket, 'Fetching param cache[100/500]: ');
+    expect(recovered.text).toBe('Model download 25 percent.');
+  });
+});
+
 // ── 6. Task lifecycle announcements ───────────────────────────────────────────
 
 describe('task lifecycle announcement texts', () => {

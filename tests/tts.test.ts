@@ -208,7 +208,7 @@ describe('loadPrefs', () => {
 
   it('ignores missing keys gracefully', async () => {
     await loadPrefs(); // storage mock returns {} by default
-    expect(getRate()).toBe(1.2); // default unchanged
+    expect(getRate()).toBe(1.0); // default unchanged
   });
 });
 

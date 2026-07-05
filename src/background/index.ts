@@ -29,6 +29,7 @@ chrome.commands.onCommand.addListener((command) => {
     'open-mic': 'OPEN_MIC',
     'open-qna': 'OPEN_QNA',
     'toggle-sr-mode': 'TOGGLE_SR_MODE',
+    'toggle-tts-pause': 'TOGGLE_TTS_PAUSE',
   };
   const type = panelCommands[command];
   if (type) {

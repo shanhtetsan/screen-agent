@@ -295,7 +295,7 @@ Without this, the fresh extraction sees stale DOM and the LLM acts on wrong indi
 
 ## Tool Definitions (tools.ts)
 
-Six tools. No more. Adding tools increases token cost and model confusion.
+Seven tools. Adding tools increases token cost and model confusion.
 
 ```typescript
 tools = [
@@ -318,6 +318,11 @@ tools = [
     name: 'scroll',
     description: 'Scroll the page up or down',
     params: { down: boolean, pixels: number }
+  },
+  {
+    name: 'navigate_to_section',
+    description: 'Jump to a named heading on a content/article page',
+    params: { target: string }
   },
   {
     name: 'answer_question',

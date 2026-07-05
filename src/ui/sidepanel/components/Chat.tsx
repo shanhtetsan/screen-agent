@@ -1,7 +1,52 @@
 import React, { useEffect, useRef } from 'react';
-import { useStore } from '../store';
+import { useStore, type ChatMessage } from '../store';
+import { saveQuickAction } from '../quickActions';
 import EmptyState from './EmptyState';
 import TracePanel from './TracePanel';
+
+// Inline opt-in card — never saves automatically. Rendered in the message flow
+// (not a blocking modal) so answering it doesn't interrupt further conversation.
+function SavePromptCard({ msg }: { msg: ChatMessage }): React.ReactElement | null {
+  const resolveSavePrompt = useStore((s) => s.resolveSavePrompt);
+  if (!msg.savePrompt) return null;
+  const { domain, phrase } = msg.savePrompt;
+
+  async function handleSave() {
+    await saveQuickAction(domain, phrase);
+    resolveSavePrompt(msg.id, 'saved');
+  }
+
+  function handleDismiss() {
+    resolveSavePrompt(msg.id, 'dismissed');
+  }
+
+  return (
+    <li
+      aria-label={msg.text}
+      className="self-start max-w-[85%] rounded-2xl rounded-bl-sm px-3.5 py-2.5 bg-gray-800 border border-gray-700 text-gray-100 text-base leading-snug shadow-sm flex flex-col gap-2"
+    >
+      <span>{msg.text}</span>
+      <div className="flex items-center gap-2">
+        <button
+          type="button"
+          onClick={handleSave}
+          aria-label={`Save "${phrase}" as a quick action for ${domain}`}
+          className="px-3 py-1.5 rounded-lg text-sm font-medium bg-green-600 text-white hover:bg-green-500 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-green-400"
+        >
+          Save
+        </button>
+        <button
+          type="button"
+          onClick={handleDismiss}
+          aria-label="Don't save this as a quick action"
+          className="px-3 py-1.5 rounded-lg text-sm font-medium bg-gray-700 text-gray-200 hover:bg-gray-600 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-green-400"
+        >
+          No thanks
+        </button>
+      </div>
+    </li>
+  );
+}
 
 export default function Chat(): React.ReactElement {
   const messages = useStore((s) => s.messages);
@@ -31,23 +76,8 @@ export default function Chat(): React.ReactElement {
 
   return (
     <div className="flex flex-col flex-1 overflow-y-auto px-3 py-3 gap-3 min-h-0">
-      {/* Polite aria-live region — status + trace step announcements */}
-      <div
-        id="announce-region"
-        role="status"
-        aria-live="polite"
-        aria-atomic="true"
-        className="sr-only"
-      />
-
-      {/* Assertive region — final answers in SR mode */}
-      <div
-        id="assertive-region"
-        role="alert"
-        aria-live="assertive"
-        aria-atomic="true"
-        className="sr-only"
-      />
+      {/* announce-region / assertive-region live in App.tsx, rendered
+          unconditionally so they exist on every screen, not just this one. */}
 
       {messages.length === 0 ? (
         <EmptyState />
@@ -58,6 +88,9 @@ export default function Chat(): React.ReactElement {
           className="flex flex-col gap-2.5 list-none p-0 m-0"
         >
           {messages.map((msg, i) => {
+            if (msg.role === 'save-prompt') {
+              return <SavePromptCard key={msg.id} msg={msg} />;
+            }
             const isLatestAssistant =
               msg.role === 'assistant' && i === messages.length - 1;
             return (
@@ -72,8 +105,8 @@ export default function Chat(): React.ReactElement {
                 }
                 className={
                   msg.role === 'user'
-                    ? 'self-end max-w-[85%] rounded-2xl rounded-br-sm px-3.5 py-2.5 bg-green-700/80 text-white text-sm leading-snug shadow-sm'
-                    : 'self-start max-w-[85%] rounded-2xl rounded-bl-sm px-3.5 py-2.5 bg-gray-700/80 text-gray-100 text-sm leading-snug shadow-sm'
+                    ? 'self-end max-w-[85%] rounded-2xl rounded-br-sm px-3.5 py-2.5 bg-green-700/80 text-white text-base leading-snug shadow-sm'
+                    : 'self-start max-w-[85%] rounded-2xl rounded-bl-sm px-3.5 py-2.5 bg-gray-700/80 text-gray-100 text-base leading-snug shadow-sm'
                 }
               >
                 {msg.text}

@@ -59,6 +59,29 @@ export interface LoopResult {
   success: boolean;
   message: string;
   steps: number;
+  // Set when the loop exited because the user issued a "stop" voice/text command
+  // mid-task (see voiceCommands.ts), rather than reaching a normal terminal
+  // condition. useLoop.ts uses this to suppress the usual result announcement —
+  // the "Stopped." confirmation is the only thing that should be heard.
+  cancelled?: boolean;
+}
+
+// ── Cancellation ───────────────────────────────────────────────────────────────
+// Module-level flag rather than a parameter: the "stop" command fires from
+// voiceCommands.ts against a runLoop() call already in flight, so there is no
+// reference to pass a cancellation token through. Checked at the top of every
+// iteration and again right after the LLM responds — the two points where a
+// step can be waiting a noticeable amount of time.
+
+let cancelRequested = false;
+
+export function requestLoopCancel(): void {
+  cancelRequested = true;
+}
+
+// Exported only for test isolation between cases that call requestLoopCancel().
+export function _resetLoopCancel(): void {
+  cancelRequested = false;
 }
 
 // ── Internal types ─────────────────────────────────────────────────────────────
@@ -146,7 +169,12 @@ export async function runLoop(
     await ensureContentScript(tabId);
   } catch (err) {
     callbacks.onStatus?.('done');
-    return { success: false, message: `Setup failed: ${String(err)}`, steps: 0 };
+    console.log('[ScreenAgent:loop] Setup failed:', err);
+    return {
+      success: false,
+      message: `I couldn't start on this page (${String((err as Error)?.message ?? err)}). Try reloading the page and asking again.`,
+      steps: 0,
+    };
   }
 
   // Track URL across steps so a navigation-caused URL change terminates the loop.
@@ -154,6 +182,13 @@ export async function runLoop(
   let prevUrl = '';
 
   while (step < MAX_LOOP_STEPS) {
+    // ── 0. Cancellation checkpoint — "stop" issued while this loop is running ──
+    if (cancelRequested) {
+      cancelRequested = false;
+      callbacks.onStatus?.('done');
+      return { success: false, message: 'Stopped by user.', steps: step, cancelled: true };
+    }
+
     // ── 1. Observe: fresh DOM snapshot ────────────────────────────────────────
     callbacks.onStatus?.('observing');
     let pageData: PageDataSnapshot;
@@ -200,13 +235,20 @@ export async function runLoop(
     // ── 1a. Navigation sentinel — URL change means a click caused a page load ──
     // The small model rarely emits done after navigation; detect it here instead.
     // prevUrl is '' on the first iteration so this never fires prematurely.
-    if (prevUrl && pageData.url !== prevUrl) {
+    // Compared with the hash stripped: same-page anchor jumps (Wikipedia TOC
+    // links, footnote references, "#Section" links) only change location.hash
+    // without reloading the document, so they must not be mistaken for a real
+    // navigation that ends the task.
+    const stripHash = (u: string): string => u.split('#')[0];
+    if (prevUrl && stripHash(pageData.url) !== stripHash(prevUrl)) {
       const label = pageData.title || pageData.url;
       if (DEBUG) {
         console.log(`[ScreenAgent:loop] URL changed ${prevUrl} → ${pageData.url} — task complete`);
       }
       callbacks.onStatus?.('done');
       return { success: true, message: `Navigated to ${label}.`, steps: step };
+    } else if (DEBUG && prevUrl && pageData.url !== prevUrl) {
+      console.log(`[ScreenAgent:loop] URL hash changed ${prevUrl} → ${pageData.url} — same-page anchor, not treated as navigation`);
     }
     prevUrl = pageData.url;
 
@@ -238,9 +280,18 @@ export async function runLoop(
         }),
       },
     ];
-    const llmResponse = await chatComplete(messages);
+    const llmResponse = await chatComplete(messages, 'action');
     console.log('[ScreenAgent] RAW LLM OUTPUT step', step, ':', JSON.stringify(llmResponse));
     const action = parseAction(llmResponse);
+
+    // ── 0b. Cancellation checkpoint — between think and act ───────────────────
+    // The LLM call above can take a noticeable amount of time on-device; check
+    // again here so "stop" doesn't have to wait for a DOM action to also complete.
+    if (cancelRequested) {
+      cancelRequested = false;
+      callbacks.onStatus?.('done');
+      return { success: false, message: 'Stopped by user.', steps: step, cancelled: true };
+    }
 
     if (DEBUG) {
       console.log(`[ScreenAgent:loop] Step ${step} — tool: "${action.tool}" params:`, action.params);
@@ -452,7 +503,15 @@ export async function runLoop(
         callbacks.onStatus?.('done');
         return { success: true, message: `Opened ${openedLabel}.`, steps: step };
       }
+      // Genuinely unexpected failure (not a navigation-caused channel close).
+      // Log the actual cause here — the generic catch in useLoop.ts cannot
+      // tell a real bug apart from a navigation race unless we're explicit.
+      console.log(`[ScreenAgent:loop] EXECUTE_ACTION failed for tool="${action.tool}" (not a channel-close/navigation case):`, err);
       throw err;
+    }
+
+    if (DEBUG && action.tool === 'click_element') {
+      console.log(`[ScreenAgent:loop] click_element completed without channel close — url unchanged so far: "${pageData.url}"`);
     }
 
     // ── 4a. Auto-correct: wrong index for a fill/search action (CHANGE 3) ─────
@@ -525,7 +584,11 @@ export async function runLoop(
       const prevStep = history[history.length - 2];
       if (prevStep && !prevStep.result.success) {
         callbacks.onStatus?.('done');
-        return { success: false, message: `Stuck: ${result.message}`, steps: step };
+        return {
+          success: false,
+          message: `I couldn't complete "${task}". ${result.message} Try rephrasing the request or breaking it into smaller steps.`,
+          steps: step,
+        };
       }
     }
 
@@ -537,7 +600,7 @@ export async function runLoop(
   callbacks.onStatus?.('done');
   return {
     success: false,
-    message: 'Reached maximum steps without completing',
+    message: `I couldn't finish "${task}" within ${MAX_LOOP_STEPS} steps. Try breaking it into smaller requests.`,
     steps: step,
   };
 }

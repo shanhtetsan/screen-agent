@@ -1,22 +1,78 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { initEngine } from '../../agent/llm';
 import { useStore } from './store';
 import { MessageType } from '../../shared/messages';
 import Header from './components/Header';
 import Chat from './components/Chat';
+import SpeakingBar from './components/SpeakingBar';
 import Input from './components/Input';
-import Toolbar from './components/Toolbar';
+import Onboarding from './components/Onboarding';
+import MainMenu, { type MainScreen } from './components/MainMenu';
+import CapabilitiesScreen from './components/CapabilitiesScreen';
+import QuickActionsScreen from './components/QuickActionsScreen';
+import ChatHistory from './components/ChatHistory';
+import Settings from './components/Settings';
+import About from './components/About';
 import * as tts from './tts';
 import { useTabHistory } from './hooks/useTabHistory';
+import { useModelProgressAnnouncer } from './hooks/useModelProgressAnnouncer';
+import { useMicPermissionAnnouncer } from './hooks/useMicPermissionAnnouncer';
+import { writePolite } from './hooks/useAnnounce';
+import { loadOnboardingComplete, clearOnboardingComplete } from './onboarding';
 
-// Build version displayed in the footer.
-// Kept as a constant so it's easy to bump during releases.
-const VERSION = '0.1';
+const SCREEN_TITLES: Record<MainScreen, string> = {
+  chat: 'Screen Agent',
+  capabilities: 'Capabilities',
+  quickActions: 'Quick Actions',
+  chatHistory: 'Chat History',
+  settings: 'Settings',
+  about: 'About',
+};
 
 export default function App(): React.ReactElement {
   const setModelStatus = useStore((s) => s.setModelStatus);
   const toggleSRMode = useStore((s) => s.toggleSRMode);
   const initialized = useRef(false);
+
+  // null = not yet loaded from storage; the model/TTS init below runs regardless
+  // of onboarding state so the model is ready by the time onboarding finishes.
+  const [onboardingDone, setOnboardingDone] = useState<boolean | null>(null);
+
+  const [mainScreen, setMainScreen] = useState<MainScreen>('chat');
+  const firstRenderRef = useRef(true);
+
+  useEffect(() => {
+    loadOnboardingComplete().then(setOnboardingDone);
+  }, []);
+
+  // Model download/ready announcements — must keep firing no matter which
+  // screen is showing, so this is called unconditionally here rather than
+  // living inside Toolbar (which is hidden on non-chat screens).
+  useModelProgressAnnouncer();
+
+  // Mic-permission-change announcements — same reasoning: must fire regardless
+  // of the active screen, so it lives in a standalone hook, not a visible component.
+  useMicPermissionAnnouncer();
+
+  // Announce screen changes and move focus to the back button so keyboard/SR
+  // users land somewhere useful — mirrors the focus-management pattern used
+  // in Onboarding.tsx. Skipped on first render (nothing to announce yet).
+  useEffect(() => {
+    if (firstRenderRef.current) {
+      firstRenderRef.current = false;
+      return;
+    }
+    writePolite(`${SCREEN_TITLES[mainScreen]} screen.`);
+    if (mainScreen !== 'chat') {
+      (document.getElementById('btn-back') as HTMLButtonElement | null)?.focus();
+    }
+  }, [mainScreen]);
+
+  function handleReplayOnboarding() {
+    clearOnboardingComplete();
+    setMainScreen('chat');
+    setOnboardingDone(false);
+  }
 
   // Per-tab conversation history — load on mount, persist on each message, swap on tab switch.
   useTabHistory();
@@ -47,6 +103,11 @@ export default function App(): React.ReactElement {
         case 'TOGGLE_SR_MODE':
           toggleSRMode();
           break;
+        case 'TOGGLE_TTS_PAUSE':
+          // No-op if nothing is speaking or paused — same as the SpeakingBar button.
+          if (tts.isPaused()) tts.resume();
+          else if (tts.isSpeaking()) tts.pause();
+          break;
 
         case MessageType.PAGE_NAVIGATED: {
           const { tabId } = msg as { tabId?: number };
@@ -72,29 +133,74 @@ export default function App(): React.ReactElement {
     return () => chrome.runtime.onMessage.removeListener(listener);
   }, [toggleSRMode]);
 
+  const isChatScreen = mainScreen === 'chat';
+
   return (
-    <div className="flex flex-col h-screen bg-gray-900 text-white overflow-hidden">
-      {/* ── App header — icon, title, live status badge ────────────────────── */}
-      <Header />
+    <>
+      {/* Polite aria-live region — status + trace step announcements. Rendered
+          here, unconditionally, rather than inside Chat.tsx or Onboarding.tsx —
+          those each used to carry their own copy, which went missing whenever
+          Chat.tsx unmounted (every non-chat screen) or Onboarding.tsx unmounted
+          (after setup finished), silently dropping writePolite/writeAssertive
+          calls. Exactly one pair exists in the DOM now, on every screen. */}
+      <div
+        id="announce-region"
+        role="status"
+        aria-live="polite"
+        aria-atomic="true"
+        className="sr-only"
+      />
 
-      {/* ── Chat area — messages + agent trace ────────────────────────────── */}
-      <Chat />
+      {/* Assertive region — final answers in SR mode */}
+      <div
+        id="assertive-region"
+        role="alert"
+        aria-live="assertive"
+        aria-atomic="true"
+        className="sr-only"
+      />
 
-      {/* ── Input — mic toggle + text field + send ────────────────────────── */}
-      <Input />
+      {onboardingDone === null ? (
+        // Wait for the storage read before deciding — avoids a flash of the
+        // main UI for first-run users while the flag is still loading.
+        null
+      ) : !onboardingDone ? (
+        <Onboarding onComplete={() => setOnboardingDone(true)} />
+      ) : (
+        <div className="flex flex-col h-screen bg-gray-900 text-white overflow-hidden">
+          {/* ── App header — icon/back button, title, live status badge ──── */}
+          <Header
+            title={SCREEN_TITLES[mainScreen]}
+            onBack={isChatScreen ? undefined : () => setMainScreen('chat')}
+          />
 
-      {/* ── Toolbar — TTS controls + speed + SR mode ──────────────────────── */}
-      <Toolbar />
+          {isChatScreen ? (
+            <>
+              {/* ── Chat area — messages + agent trace ──────────────────── */}
+              <Chat />
 
-      {/* ── Footer — version + research credit ────────────────────────────── */}
-      <footer
-        className="flex items-center justify-center px-3 py-1.5 border-t border-gray-800 flex-none"
-        aria-label="Screen Agent version information"
-      >
-        <p className="text-[10px] text-gray-600 select-none">
-          Screen Agent · v{VERSION} · research build
-        </p>
-      </footer>
-    </div>
+              {/* ── Speaking bar — transient, only while TTS is active ───── */}
+              <SpeakingBar />
+
+              {/* ── Input — mic toggle + text field + send ───────────────── */}
+              <Input />
+
+              {/* ── Persistent menu — capabilities, quick actions, etc ───── */}
+              <MainMenu onNavigate={setMainScreen} />
+            </>
+          ) : mainScreen === 'capabilities' ? (
+            <CapabilitiesScreen />
+          ) : mainScreen === 'quickActions' ? (
+            <QuickActionsScreen />
+          ) : mainScreen === 'chatHistory' ? (
+            <ChatHistory />
+          ) : mainScreen === 'settings' ? (
+            <Settings onReplayOnboarding={handleReplayOnboarding} />
+          ) : (
+            <About />
+          )}
+        </div>
+      )}
+    </>
   );
 }

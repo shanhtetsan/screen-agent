@@ -30,7 +30,14 @@ vi.mock('../src/content/extraction/domTree', async importOriginal => {
   };
 });
 
-import { findMatchingHeading, retrieveByKeyword, isOutlineQuestion, answerQuestion } from '../src/agent/qa';
+import {
+  findMatchingHeading,
+  retrieveByKeyword,
+  isOutlineQuestion,
+  isSummaryRequest,
+  summarizePage,
+  answerQuestion,
+} from '../src/agent/qa';
 import { extractHeadings } from '../src/content/extraction/headings';
 import { extractSegments } from '../src/content/extraction/segments';
 
@@ -103,6 +110,35 @@ describe('isOutlineQuestion', () => {
 });
 
 // ─────────────────────────────────────────────────────────────────────────────
+// isSummaryRequest
+// ─────────────────────────────────────────────────────────────────────────────
+
+describe('isSummaryRequest', () => {
+  it.each([
+    'summarize this page',
+    'Summarize this article',
+    'give me a brief summary',
+    'what is this page about',
+    "what's this article about",
+    'give me an overview',
+    'explain this page',
+    'tell me about this page',
+  ])('detects "%s" as a summary request', question => {
+    expect(isSummaryRequest(question)).toBe(true);
+  });
+
+  it.each([
+    'what is the history of argentina',
+    'tell me about the players',
+    'who manages the team',
+    'what country is this team from',
+    'list the sections',
+  ])('does not classify "%s" as a summary request', question => {
+    expect(isSummaryRequest(question)).toBe(false);
+  });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
 // retrieveByKeyword
 // ─────────────────────────────────────────────────────────────────────────────
 
@@ -138,6 +174,21 @@ describe('retrieveByKeyword', () => {
 // ─────────────────────────────────────────────────────────────────────────────
 
 describe('answerQuestion — routing', () => {
+  it('summary request bypasses retrieval and sends broad page context to LLM', async () => {
+    const { chatComplete } = await import('../src/agent/llm');
+    vi.mocked(chatComplete).mockClear();
+
+    const answer = await answerQuestion('summarize this page', { headings, segments });
+
+    expect(chatComplete).toHaveBeenCalledOnce();
+    expect(answer).toBe('This is a mocked LLM answer.');
+
+    const messages = vi.mocked(chatComplete).mock.calls[0][0];
+    expect(messages[0].content).toMatch(/summarizing a web page/i);
+    expect(messages[1].content).toMatch(/Summarize this page\./);
+    expect(messages[1].content.length).toBeGreaterThan(1000);
+  });
+
   it('outline question resolves directly from headings (no LLM call)', async () => {
     const { chatComplete } = await import('../src/agent/llm');
     vi.mocked(chatComplete).mockClear();
@@ -158,6 +209,8 @@ describe('answerQuestion — routing', () => {
 
     expect(chatComplete).toHaveBeenCalledOnce();
     expect(answer).toBe('This is a mocked LLM answer.');
+    const messages = vi.mocked(chatComplete).mock.calls[0][0];
+    expect(messages[0].content).toMatch(/Answer the user's question/i);
   });
 
   it('honest degradation: heading with no matching segments returns not-found message', async () => {
@@ -169,5 +222,42 @@ describe('answerQuestion — routing', () => {
 
     expect(answer).toMatch(/couldn't find readable content/i);
     expect(answer).toContain('References');
+  });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// summarizePage — context budgeting
+// ─────────────────────────────────────────────────────────────────────────────
+
+describe('summarizePage', () => {
+  it('uses document-order segments until the summary context budget is reached', async () => {
+    const { chatComplete } = await import('../src/agent/llm');
+    vi.mocked(chatComplete).mockClear();
+
+    const fakeSegments: Segment[] = Array.from({ length: 30 }, (_, i) => ({
+      tag: 'p',
+      text: `Segment ${i} ${'x'.repeat(400)}`,
+      xpath: `p/${i}`,
+      parentHeading: null,
+    }));
+
+    await summarizePage({ segments: fakeSegments });
+
+    const messages = vi.mocked(chatComplete).mock.calls[0][0];
+    const content = messages[1].content;
+    expect(content).toContain('Segment 0');
+    expect(content).toContain('Segment 20');
+    expect(content).not.toContain('Segment 29');
+    expect(content.length).toBeLessThan(11000);
+  });
+
+  it('returns an honest message when no readable segments are available', async () => {
+    const { chatComplete } = await import('../src/agent/llm');
+    vi.mocked(chatComplete).mockClear();
+
+    const answer = await summarizePage({ segments: [] });
+
+    expect(chatComplete).not.toHaveBeenCalled();
+    expect(answer).toMatch(/couldn't find readable page content/i);
   });
 });

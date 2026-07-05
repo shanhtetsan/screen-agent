@@ -126,6 +126,48 @@ describe('parseAction — repair path (malformed JSON)', () => {
   });
 });
 
+// ── Chained actions: model emits multiple {...} objects in one turn ────────────
+// The ReAct loop expects exactly one action per step, so only the first object
+// should ever be executed, regardless of what follows it.
+
+describe('parseAction — chained/multiple actions in one response', () => {
+  it('fast path: well-formed chain executes only the first action', () => {
+    const a = parseAction(
+      '{"tool":"click_element","params":{"index":5}}>{"tool":"done","params":{"message":"done","success":true}}',
+    );
+    expect(a.tool).toBe('click_element');
+    if (a.tool === 'click_element') expect(a.params.index).toBe(5);
+  });
+
+  it('fast path: chain with no separator between objects', () => {
+    const a = parseAction(
+      '{"tool":"scroll","params":{"down":true,"pixels":300}}{"tool":"done","params":{"message":"scrolled","success":true}}',
+    );
+    expect(a.tool).toBe('scroll');
+  });
+
+  it('fast path: chain of three actions still executes only the first', () => {
+    const a = parseAction(
+      '{"tool":"input_text","params":{"index":2,"text":"hi"}}>'
+        + '{"tool":"click_element","params":{"index":3}}>'
+        + '{"tool":"done","params":{"message":"ok","success":true}}',
+    );
+    expect(a.tool).toBe('input_text');
+    if (a.tool === 'input_text') expect(a.params.text).toBe('hi');
+  });
+
+  it('repair path: malformed FIRST object chained with a second object still recovers the first action', () => {
+    // Regression test: jsonrepair throws on multi-value input, so a malformed
+    // first object combined with a chained second one used to fall all the
+    // way through to FALLBACK_ACTION instead of recovering "click_element".
+    const a = parseAction(
+      '{"tool": "click_element", "params": {"index: 5}}>{"tool": "done", "params": {"message": "done", "success": true}}',
+    );
+    expect(a.tool).toBe('click_element');
+    if (a.tool === 'click_element') expect(a.params.index).toBe(5);
+  });
+});
+
 // ── Honest failure: fallback for genuinely invalid output ──────────────────────
 
 describe('parseAction — FALLBACK_ACTION on genuinely invalid output', () => {

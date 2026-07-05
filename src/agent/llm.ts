@@ -26,14 +26,20 @@ export function isEngineReady(): boolean {
   return isReady;
 }
 
+const MAX_TOKENS_BY_PURPOSE = {
+  action: 256,
+  qa: 1024,
+} as const;
+
 export async function chatComplete(
   messages: Array<{ role: string; content: string }>,
+  purpose: 'action' | 'qa' = 'qa',
 ): Promise<string> {
   if (!isReady || !engine) throw new Error('Engine not initialized');
 
   const response = await engine.chat.completions.create({
     messages: messages as ChatCompletionMessageParam[],
-    max_tokens: 256,
+    max_tokens: MAX_TOKENS_BY_PURPOSE[purpose],
     temperature: 0.1,
     repetition_penalty: 1.05,
   });

@@ -61,7 +61,7 @@ export default function TracePanel({ steps, currentPhase }: Props): React.ReactE
             >
               {STATUS_ICON[s.status]}
             </span>
-            <span className="text-xs flex-1 leading-tight">
+            <span className="text-sm flex-1 leading-tight">
               {s.label}
             </span>
           </li>
@@ -83,7 +83,7 @@ export default function TracePanel({ steps, currentPhase }: Props): React.ReactE
             <span className="w-1 h-1 rounded-full bg-amber-400 animate-bounce [animation-delay:100ms]" />
             <span className="w-1 h-1 rounded-full bg-amber-400 animate-bounce [animation-delay:200ms]" />
           </span>
-          <span className="text-xs text-amber-300 italic">{currentPhase}</span>
+          <span className="text-sm text-amber-300 italic">{currentPhase}</span>
         </div>
       )}
     </div>

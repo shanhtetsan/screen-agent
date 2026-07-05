@@ -6,7 +6,7 @@
 //   • pause = stop + store current text (_paused flag); resume = re-speak from start
 //     Chrome TTS has no native mid-word pause; this restarts from the beginning of the sentence.
 
-let _rate = 1.2;
+let _rate = 1.0;
 let _pitch = 1.0;
 let _enabled = true;
 let _speaking = false;
@@ -141,7 +141,7 @@ export function saveRate(r: number): void {
 // ── Test helpers (exported only for unit tests) ───────────────────────────────
 // resetState lets tests start from a known blank slate without constructing a new module.
 export function _resetState(): void {
-  _rate = 1.2;
+  _rate = 1.0;
   _pitch = 1.0;
   _enabled = true;
   _speaking = false;

@@ -1,6 +1,8 @@
 import { chatComplete } from './llm';
 import type { Heading, Segment } from '../shared/types';
 
+const SUMMARY_CONTEXT_CHAR_BUDGET = 10000;
+
 // ── Ordinal heading resolution ─────────────────────────────────────────────────
 // Parses "heading 2", "heading three", "second heading", "3rd heading" → 1-based index.
 
@@ -104,6 +106,17 @@ export function isOutlineQuestion(question: string): boolean {
   );
 }
 
+// ── Summary intent detection ─────────────────────────────────────────────────
+
+export function isSummaryRequest(question: string): boolean {
+  return (
+    /\b(summarize|summary|overview)\b/i.test(question) ||
+    /\bwhat(?:'s| is)\s+(this|the)\s+(page|article|document|site)\s+about\b/i.test(question) ||
+    /\bexplain\s+(this|the)\s+(page|article|document|site)\b/i.test(question) ||
+    /\btell\s+me\s+about\s+(this|the)\s+(page|article|document|site)\b/i.test(question)
+  );
+}
+
 // ── Stopwords ─────────────────────────────────────────────────────────────────
 
 const STOPWORDS = new Set([
@@ -158,6 +171,111 @@ function segmentsBelongToHeading(segments: Segment[], heading: Heading): Segment
   });
 }
 
+// ── Document summarization ───────────────────────────────────────────────────
+
+function buildSummaryContext(segments: Segment[]): { contextText: string; usedSegments: number } {
+  const parts: string[] = [];
+  let chars = 0;
+
+  for (const segment of segments) {
+    const text = segment.text.trim();
+    if (!text) continue;
+
+    const nextLength = chars === 0 ? text.length : chars + 2 + text.length;
+    if (nextLength > SUMMARY_CONTEXT_CHAR_BUDGET) {
+      if (parts.length === 0) {
+        parts.push(text.slice(0, SUMMARY_CONTEXT_CHAR_BUDGET));
+      }
+      break;
+    }
+
+    parts.push(text);
+    chars = nextLength;
+  }
+
+  return { contextText: parts.join('\n\n'), usedSegments: parts.length };
+}
+
+export async function summarizePage(pageData: { segments: Segment[] }): Promise<string> {
+  console.log('[ScreenAgent:summary] Summary request detected (full-page)');
+  console.log('[ScreenAgent:summary] Total segments:', pageData.segments.length);
+
+  const { contextText, usedSegments } = buildSummaryContext(pageData.segments);
+
+  console.log('[ScreenAgent:summary] Context characters:', contextText.length);
+  console.log('[ScreenAgent:summary] Context segments used:', usedSegments);
+
+  if (!contextText) {
+    return "I couldn't find readable page content to summarize.";
+  }
+
+  const answer = await chatComplete([
+    {
+      role: 'system',
+      content:
+        'You are summarizing a web page for a blind or low-vision user.\n\n'
+        + 'Produce a concise but informative overview.\n\n'
+        + 'Include:\n'
+        + '- what the page is about\n'
+        + '- the most important topics\n'
+        + '- major people, places, or concepts\n'
+        + '- avoid unnecessary detail\n'
+        + '- do not invent information\n'
+        + '- only use the provided page content.',
+    },
+    {
+      role: 'user',
+      content: `Summarize this page.\n\nPage content:\n${contextText}`,
+    },
+  ]);
+
+  return answer.trim() || "I couldn't summarize this page from the available content.";
+}
+
+// ── Section-scoped summarization ─────────────────────────────────────────────
+// Same budget and prompt shape as summarizePage, but built only from segments
+// under the matched heading — so "summarize the Awards section" doesn't pull
+// in the rest of the page.
+
+export async function summarizePageSection(
+  heading: Heading,
+  segments: Segment[],
+): Promise<string> {
+  console.log('[ScreenAgent:summary] Summary request detected (section):', heading.text);
+  console.log('[ScreenAgent:summary] Section segments:', segments.length);
+
+  const { contextText, usedSegments } = buildSummaryContext(segments);
+
+  console.log('[ScreenAgent:summary] Context characters:', contextText.length);
+  console.log('[ScreenAgent:summary] Context segments used:', usedSegments);
+
+  if (!contextText) {
+    return `I couldn't find readable content for the "${heading.text}" section. It may use a format I can't read yet, like a table or image.`;
+  }
+
+  const answer = await chatComplete([
+    {
+      role: 'system',
+      content:
+        'You are summarizing one section of a web page for a blind or low-vision user.\n\n'
+        + 'Produce a concise but informative overview of ONLY this section.\n\n'
+        + 'Include:\n'
+        + '- what the section covers\n'
+        + '- the most important points\n'
+        + '- major people, places, or concepts\n'
+        + '- avoid unnecessary detail\n'
+        + '- do not invent information\n'
+        + '- only use the provided section content.',
+    },
+    {
+      role: 'user',
+      content: `Summarize the "${heading.text}" section.\n\nSection content:\n${contextText}`,
+    },
+  ]);
+
+  return answer.trim() || `I couldn't summarize the "${heading.text}" section from the available content.`;
+}
+
 // ── Directional scroll routing ────────────────────────────────────────────────
 // Called by the loop's navigate_to_section handler before doing heading lookup.
 // Returns a scroll specification when the user said "go to top/bottom/up/down",
@@ -195,7 +313,22 @@ export async function answerQuestion(
   question: string,
   pageData: { headings: Heading[]; segments: Segment[] },
 ): Promise<string> {
-  // 1. Outline questions: answer from headings list directly
+  // 1. Resolve heading match first — summary requests need this to scope
+  //    correctly (e.g. "summarize the Awards section" should not pull in
+  //    the rest of the page).
+  const heading = findMatchingHeading(question, pageData.headings);
+
+  // 2. Summary/overview requests: scope to the matched section when the
+  //    question names one, otherwise summarize the whole page.
+  if (isSummaryRequest(question)) {
+    if (heading) {
+      const sectionSegments = segmentsBelongToHeading(pageData.segments, heading);
+      return summarizePageSection(heading, sectionSegments);
+    }
+    return summarizePage(pageData);
+  }
+
+  // 3. Outline questions: answer from headings list directly
   if (isOutlineQuestion(question) && pageData.headings.length > 0) {
     const lines = pageData.headings
       .filter(h => h.level <= 3)
@@ -204,9 +337,7 @@ export async function answerQuestion(
     return `The main sections of this page are:\n${lines}`;
   }
 
-  // 2. Section-targeted retrieval: question names a specific heading
-  const heading = findMatchingHeading(question, pageData.headings);
-
+  // 4. Section-targeted retrieval: question names a specific heading
   let segments: Segment[];
   if (heading) {
     segments = segmentsBelongToHeading(pageData.segments, heading);
@@ -214,7 +345,7 @@ export async function answerQuestion(
       return `I couldn't find readable content for the "${heading.text}" section. It may use a format I can't read yet, like a table or image.`;
     }
   } else {
-    // 3. Keyword retrieval with stopword filtering and lead-paragraph fallback
+    // 5. Keyword retrieval with stopword filtering and lead-paragraph fallback
     segments = retrieveByKeyword(question, pageData.segments);
     if (segments.length === 0) {
       return "I couldn't find relevant content on this page to answer that question.";

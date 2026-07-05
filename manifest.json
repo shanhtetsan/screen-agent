@@ -59,6 +59,9 @@
         "mac": "Alt+Shift+R"
       },
       "description": "Toggle Screen Agent SR mode"
+    },
+    "toggle-tts-pause": {
+      "description": "Pause or resume Screen Agent's spoken response (bind manually at chrome://extensions/shortcuts — the 4-suggested-key limit is already used by the other commands)"
     }
   },
   "content_scripts": [

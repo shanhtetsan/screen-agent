@@ -4,6 +4,7 @@ import { useLoop } from '../hooks/useLoop';
 import { useVoice } from '../hooks/useVoice';
 import { useMicPermission } from '../hooks/useMicPermission';
 import { writePolite } from '../hooks/useAnnounce';
+import * as tts from '../tts';
 
 // ── Mic SVG icons (Tabler outline style, 24×24 viewBox) ───────────────────────
 
@@ -78,25 +79,45 @@ export default function Input(): React.ReactElement {
   useEffect(() => {
     if (transcript && transcript !== submittedTranscript.current && !isDisabled) {
       submittedTranscript.current = transcript;
-      void submit(transcript);
+      void submit(transcript, 'voice');
     }
   }, [transcript, isDisabled, submit]);
 
   // Announce voice recognition state changes so BLV users know when the mic is live.
+  const srMode = useStore((s) => s.srMode);
+  const setListening = useStore((s) => s.setListening);
   const prevListeningRef = useRef(false);
   useEffect(() => {
     if (isListening && !prevListeningRef.current) {
       writePolite('Listening.');
+      if (!srMode) tts.speak('Listening.');
     } else if (!isListening && prevListeningRef.current && !error) {
       writePolite('Stopped listening.');
+      if (!srMode) tts.speak('Stopped listening.');
     }
     prevListeningRef.current = isListening;
-  }, [isListening, error]);
+  }, [isListening, error, srMode]);
+
+  // Mirror local listening state into the store so Header's transient mic icon
+  // (Part 2 of the declutter redesign) can reflect it without owning its own
+  // SpeechRecognition instance.
+  useEffect(() => {
+    setListening(isListening);
+  }, [isListening, setListening]);
+
+  // Barge-in: pressing the mic while Screen Agent is speaking should interrupt
+  // the speech immediately, then start listening — one press, not two.
+  function handleMicClick() {
+    if (!isListening && (tts.isSpeaking() || tts.isPaused())) {
+      tts.stop();
+    }
+    toggleListening();
+  }
 
   function handleSend() {
     const trimmed = text.trim();
     if (!trimmed || isDisabled) return;
-    void submit(trimmed);
+    void submit(trimmed, 'text');
     setText('');
     textRef.current?.focus();
   }
@@ -136,7 +157,7 @@ export default function Input(): React.ReactElement {
   return (
     <div className="flex flex-col gap-1 px-3 py-3 border-t border-gray-700 bg-gray-900">
       {error && (
-        <p role="alert" className="text-xs text-red-400">
+        <p role="alert" className="text-sm text-red-400">
           {error}
         </p>
       )}
@@ -146,8 +167,9 @@ export default function Input(): React.ReactElement {
         <button
           id="btn-voice"
           type="button"
-          onClick={toggleListening}
+          onClick={handleMicClick}
           disabled={micBtnDisabled}
+          aria-disabled={micBtnDisabled}
           aria-label={micLabel}
           aria-pressed={isListening}
           className={micBtnCls}
@@ -174,7 +196,7 @@ export default function Input(): React.ReactElement {
           aria-label="Type your command"
           aria-disabled={isDisabled}
           className={[
-            'flex-1 rounded-xl px-3 py-2 text-sm bg-gray-800 text-white',
+            'flex-1 rounded-xl px-3 py-2 text-base bg-gray-800 text-white',
             'border border-gray-600 focus:outline-none focus:ring-2 focus:ring-green-400',
             isDisabled ? 'opacity-50 cursor-not-allowed' : '',
           ].join(' ')}
@@ -185,6 +207,7 @@ export default function Input(): React.ReactElement {
           type="button"
           onClick={handleSend}
           disabled={isDisabled || !text.trim()}
+          aria-disabled={isDisabled || !text.trim()}
           aria-label="Send command"
           className={[
             'flex-none w-10 h-10 rounded-full flex items-center justify-center text-lg',

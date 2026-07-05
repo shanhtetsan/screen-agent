@@ -38,7 +38,7 @@ vi.mock('../src/agent/llm', () => ({
 
 // ── Imports (after mocks) ─────────────────────────────────────────────────────
 
-import { runLoop } from '../src/agent/loop';
+import { runLoop, requestLoopCancel, _resetLoopCancel } from '../src/agent/loop';
 import { chatComplete } from '../src/agent/llm';
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
@@ -74,6 +74,7 @@ const PING_OK = (msg: Record<string, unknown>) =>
 beforeEach(() => {
   vi.clearAllMocks();
   vi.mocked(chatComplete).mockReset();
+  _resetLoopCancel();
 });
 
 // ── 1. Multi-step click — loop continues after successful click ───────────────
@@ -634,5 +635,65 @@ describe('channel-closed error on EXTRACT_PAGE is treated as navigation success'
     expect(result.success).toBe(true);
     expect(result.message).toMatch(/grades/i);
     expect(result.message).toMatch(/opened/i);
+  });
+});
+
+// ── 12. Cancellation ("stop" command mid-task) ────────────────────────────────
+
+describe('cancellation via requestLoopCancel', () => {
+  it('exits immediately when cancellation was requested before the loop starts', async () => {
+    requestLoopCancel();
+    setupMocks([() => ({ ok: true })]); // PING only — no EXTRACT_PAGE/chatComplete should occur
+
+    const result = await runLoop('do something');
+
+    expect(result.cancelled).toBe(true);
+    expect(result.success).toBe(false);
+    expect(result.message).toBe('Stopped by user.');
+    expect(result.steps).toBe(0);
+    expect(vi.mocked(chatComplete)).not.toHaveBeenCalled();
+  });
+
+  it('cancelling between steps exits cleanly at the next checkpoint, without a second LLM call', async () => {
+    vi.mocked(chatComplete).mockResolvedValueOnce(
+      '{"tool":"click_element","params":{"index":1}}',
+    );
+
+    setupMocks([
+      () => ({ ok: true }), // PING
+      () => pageData('https://site.com/', 'Home', [
+        { index: 1, tag: 'a', text: 'Menu', role: null, type: null },
+      ]), // EXTRACT step 0
+      () => { requestLoopCancel(); return { success: true, message: 'Clicked Menu' }; }, // EXECUTE step 0
+    ]);
+
+    const result = await runLoop('open menu');
+
+    expect(result.cancelled).toBe(true);
+    expect(result.success).toBe(false);
+    expect(result.message).toBe('Stopped by user.');
+    expect(result.steps).toBe(1); // reached the top of the second iteration before exiting
+    expect(vi.mocked(chatComplete)).toHaveBeenCalledTimes(1); // did not proceed to a second think step
+  });
+
+  it('resets the cancel flag after firing, so the next runLoop call is unaffected', async () => {
+    requestLoopCancel();
+    setupMocks([() => ({ ok: true })]);
+    const cancelledResult = await runLoop('first task');
+    expect(cancelledResult.cancelled).toBe(true);
+
+    vi.mocked(chatComplete).mockReset();
+    vi.mocked(chatComplete).mockResolvedValueOnce(
+      '{"tool":"done","params":{"message":"Done.","success":true}}',
+    );
+    setupMocks([
+      () => ({ ok: true }),
+      () => pageData('https://site.com/', 'Home', []),
+    ]);
+
+    const normalResult = await runLoop('second task');
+    expect(normalResult.cancelled).toBeUndefined();
+    expect(normalResult.success).toBe(true);
+    expect(normalResult.message).toBe('Done.');
   });
 });
