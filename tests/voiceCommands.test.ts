@@ -225,6 +225,48 @@ describe('slower / faster — clamping', () => {
   });
 });
 
+// ── rate-change confirmation: non-interrupting ────────────────────────────────
+
+describe('rate-change confirmation is state-aware', () => {
+  beforeEach(() => {
+    document.body.innerHTML = '<div id="announce-region"></div><div id="assertive-region"></div>';
+  });
+
+  it('announces via writePolite ONLY (no tts.speak) when speech is already in progress', async () => {
+    useStore.setState({ ttsRate: 1.0 });
+    tts.speak('a long response that is currently playing');
+    vi.clearAllMocks(); // clear the speak() call above; only the command's effect matters now
+
+    expect(tryVoiceCommand('Screen Agent faster', 'voice')).toBe(true);
+
+    // Must not interrupt what's playing.
+    expect(mockTTS.speak).not.toHaveBeenCalled();
+    expect(mockTTS.stop).not.toHaveBeenCalled();
+
+    await new Promise((r) => setTimeout(r, 60)); // writePolite's internal setTimeout
+    expect(document.getElementById('announce-region')?.textContent).toBe('Speed 1.2');
+  });
+
+  it('announces via BOTH writePolite and tts.speak when nothing is currently speaking', () => {
+    useStore.setState({ ttsRate: 1.0 });
+
+    expect(tryVoiceCommand('Screen Agent faster', 'voice')).toBe(true);
+
+    expect(mockTTS.speak).toHaveBeenCalledWith('Speed 1.2', expect.anything());
+  });
+
+  it('applies the same state-aware rule to "normal speed"', () => {
+    useStore.setState({ ttsRate: 1.8 });
+    tts.speak('in progress');
+    vi.clearAllMocks();
+
+    expect(tryVoiceCommand('Screen Agent normal speed', 'voice')).toBe(true);
+
+    expect(mockTTS.speak).not.toHaveBeenCalled();
+    expect(useStore.getState().ttsRate).toBe(1.0);
+  });
+});
+
 // ── screen reader mode toggle — idempotent ────────────────────────────────────
 
 describe('screen reader mode on/off — idempotent', () => {
@@ -285,5 +327,78 @@ describe('repeat', () => {
       "There's nothing to repeat yet.",
       expect.any(Object),
     );
+  });
+
+  // Regression: "repeat" must re-speak the last REAL assistant response, not
+  // a confirmation card (guided-form-offer / submit-confirm / save-prompt)
+  // that happens to be the most recent entry in the message list. These
+  // cards are stored under distinct `role` values (never 'assistant'), so
+  // the existing `messages.find(m => m.role === 'assistant')` filter already
+  // excludes them — this test guards that behavior against regression.
+  it('skips guided-form-offer / submit-confirm / save-prompt cards and repeats the last real response', () => {
+    useStore.setState({
+      messages: [
+        { id: '1', role: 'user', text: 'fill the signup form' },
+        { id: '2', role: 'assistant', text: 'Filled the email field.' },
+        {
+          id: '3',
+          role: 'guided-form-offer',
+          text: 'This looks like a form with 2 fields. Want me to walk through it?',
+          guidedFormOffer: { fields: [], fallbackMessage: '' },
+        },
+        {
+          id: '4',
+          role: 'submit-confirm',
+          text: "Ready to submit. Should I click 'Sign up'?",
+          submitConfirm: { candidateLabel: 'Sign up' },
+        },
+        {
+          id: '5',
+          role: 'save-prompt',
+          text: 'Save "fill the signup form" as a quick action?',
+          savePrompt: { domain: 'example.com', phrase: 'fill the signup form' },
+        },
+      ],
+    });
+
+    expect(tryVoiceCommand('Screen Agent repeat', 'voice')).toBe(true);
+
+    expect(mockTTS.speak).toHaveBeenCalledWith('Filled the email field.', expect.any(Object));
+    expect(mockTTS.speak).not.toHaveBeenCalledWith(
+      expect.stringContaining('Want me to walk through'),
+      expect.anything(),
+    );
+    expect(mockTTS.speak).not.toHaveBeenCalledWith(
+      expect.stringContaining('Ready to submit'),
+      expect.anything(),
+    );
+    expect(mockTTS.speak).not.toHaveBeenCalledWith(
+      expect.stringContaining('Save "fill the signup form"'),
+      expect.anything(),
+    );
+  });
+
+  // Regression: the exact transcript-variance case found during investigation
+  // (Part 3) — Chrome's Web Speech API auto-inserts punctuation based on
+  // speech cadence, and a natural pause after "Screen Agent" before a
+  // less-rehearsed word like "repeat" commonly yields a transcript with a
+  // period (or ellipsis) where a comma or plain space was expected. Before
+  // the fix, stripWakePhrase's comma-only separator failed to match any of
+  // these, silently sending the raw utterance through to the LLM instead.
+  it('matches even when the ASR transcript inserts a period/ellipsis after the wake phrase', () => {
+    useStore.setState({
+      messages: [{ id: '1', role: 'assistant', text: 'Done.' }],
+    });
+
+    expect(tryVoiceCommand('Screen Agent. Repeat.', 'voice')).toBe(true);
+    expect(tryVoiceCommand('Screen Agent... repeat', 'voice')).toBe(true);
+    expect(mockTTS.speak).toHaveBeenCalledWith('Done.', expect.any(Object));
+  });
+
+  it('a punctuation-separated wake phrase still only fires on an exact command match, not a real page task', () => {
+    useStore.setState({ messages: [] });
+    // "Screen agent. can you scroll down" must NOT be treated as a command —
+    // the loosened separator only affects matching the wake phrase itself.
+    expect(tryVoiceCommand('Screen agent. can you scroll down', 'voice')).toBe(false);
   });
 });

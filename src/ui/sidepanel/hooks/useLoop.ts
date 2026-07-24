@@ -5,6 +5,10 @@ import { useAnnounce, writePolite, writeAssertive } from './useAnnounce';
 import * as tts from '../tts';
 import { getDomain, getQuickActions } from '../quickActions';
 import { tryVoiceCommand, type CommandSource } from '../voiceCommands';
+import { isGoBackCommand, runGoBackCommand } from '../goBackCommand';
+import { isReadSourceCommand, runReadSourceCommand } from '../readSourceCommand';
+import { handleFormSessionUtterance, offerGuidedForm } from '../guidedForm';
+import { logEntry } from '../researchLog';
 import type { LoopStatus } from '../../../agent/loop';
 
 const STATUS_TEXT: Record<LoopStatus, string> = {
@@ -26,6 +30,31 @@ export function useLoop() {
 
   const submit = useCallback(
     async (utterance: string, source: CommandSource = 'text') => {
+      // "go back" / "undo that" — bare, exact-match, no wake phrase required.
+      // Checked before the wake-phrase settings commands and before the normal
+      // loop: fully deterministic, never touches the LLM or the agent loop.
+      if (isGoBackCommand(utterance)) {
+        await runGoBackCommand();
+        return;
+      }
+
+      // "read the source" — bare, exact-match, no wake phrase required, same
+      // deterministic/no-LLM treatment as "go back". Speaks the most recent
+      // grounded answer's source segment, or an honest fallback if the most
+      // recent answer wasn't grounded to one.
+      if (isReadSourceCommand(utterance)) {
+        runReadSourceCommand();
+        return;
+      }
+
+      // Guided form filling in progress — route this utterance as field input
+      // (or a submit-target answer, or "cancel") instead of a new task. This
+      // bypasses the LLM/loop and the busy-guard below entirely.
+      if (useStore.getState().formSession) {
+        await handleFormSessionUtterance(utterance);
+        return;
+      }
+
       // Settings/self-control commands ("Screen Agent stop", "SA slower",
       // "Screen Agent repeat", ...) are matched BEFORE the busy-guard below
       // and never reach the LLM — "Screen Agent stop" in particular must
@@ -51,15 +80,28 @@ export function useLoop() {
             const msg = STATUS_TEXT[status];
             if (msg) announce(msg);
           },
-          onStep: (_step, _action, res) => {
+          onStep: (_step, action, res) => {
             if (!res.success) writePolite(`Could not complete: ${res.message}`);
+            // Metadata only — never the task string or the participant's utterance.
+            void logEntry({
+              type: 'step',
+              tool: action.tool,
+              success: res.success,
+              errorMessage: res.success ? undefined : res.message,
+            });
           },
           onTraceStep: (traceStep) => {
             useStore.getState().addTraceStep(traceStep);
             // Announce every completed step (success or error) so BLV users hear
             // real-time progress. writePolite bypasses SR-mode suppression.
             writePolite(traceStep.label);
-            if (!useStore.getState().srMode) tts.speak(traceStep.label);
+            // speakAloud: false (answer_question/navigate_to_section's terminal
+            // trace step) means the loop's own result message is about to be
+            // spoken immediately after this — speaking the trace label too would
+            // just get stop()'d mid-word by that very next tts.speak() call.
+            if (traceStep.speakAloud !== false && !useStore.getState().srMode) {
+              tts.speak(traceStep.label);
+            }
           },
         });
       } catch (err) {
@@ -73,7 +115,11 @@ export function useLoop() {
           errText.includes('receiving end does not exist') ||
           errText.includes('message port closed') ||
           errText.includes('port closed') ||
-          errText.includes('could not establish connection');
+          errText.includes('could not establish connection') ||
+          // Confirmed live: back/forward-cache eviction closes the extension's
+          // message channel with this distinct wording (not "port closed") —
+          // same navigation-race family as the patterns above, not a real bug.
+          errText.includes('moved into back/forward cache');
 
         result = {
           success: false,
@@ -95,8 +141,23 @@ export function useLoop() {
         addMessage({ role: 'assistant', text: 'Stopped.' });
         writePolite('Stopped.');
         if (!srMode) tts.speak('Stopped.');
+      } else if (result.suggestGuidedForm) {
+        // Two consecutive fill failures on a multi-field page — offer guided
+        // filling instead of the flat failure. Declining shows result.message
+        // (the failure that would have been announced otherwise).
+        offerGuidedForm(result.suggestGuidedForm.fields, result.message);
       } else {
-        addMessage({ role: 'assistant', text: result.message });
+        // result.source (answer_question only — see qa.ts's AnswerResult) is
+        // the single segment the answer was grounded to. Carried onto the
+        // chat message so readSourceCommand.ts's "read the source" follow-up
+        // can speak it later.
+        addMessage({
+          role: 'assistant',
+          text: result.message,
+          ...(result.source
+            ? { source: { headingText: result.source.parentHeading?.text ?? '', segmentText: result.source.text } }
+            : {}),
+        });
         if (srMode) {
           writeAssertive(result.message);
         } else {

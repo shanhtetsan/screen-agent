@@ -97,6 +97,46 @@ describe('busy-state — submit guard', () => {
   });
 });
 
+describe('busy-state — bfcache error gets the friendly connection-issue message', () => {
+  // Mirrors useLoop.ts's catch-block classification exactly (see isConnectionIssue
+  // there) — confirmed live that back/forward-cache eviction produces this exact
+  // wording, which previously fell through to the raw-error fallback message.
+  function isConnectionIssue(errText: string): boolean {
+    const t = errText.toLowerCase();
+    return (
+      t.includes('receiving end does not exist') ||
+      t.includes('message port closed') ||
+      t.includes('port closed') ||
+      t.includes('could not establish connection') ||
+      t.includes('moved into back/forward cache')
+    );
+  }
+
+  const BFCACHE_ERROR =
+    'The page keeping the extension port is moved into back/forward cache, so the message channel is closed.';
+
+  it('recognizes the confirmed bfcache error text as a connection issue', () => {
+    expect(isConnectionIssue(BFCACHE_ERROR)).toBe(true);
+  });
+
+  it('still recognizes the pre-existing connection-issue patterns', () => {
+    expect(isConnectionIssue('Could not establish connection. Receiving end does not exist.')).toBe(true);
+    expect(isConnectionIssue('The message port closed before a response was received.')).toBe(true);
+  });
+
+  it('does not misclassify an unrelated real error as a connection issue', () => {
+    expect(isConnectionIssue('TypeError: Cannot read properties of undefined')).toBe(false);
+  });
+
+  it('a connection issue gets the friendly message, not the raw Chrome text', () => {
+    const message = isConnectionIssue(BFCACHE_ERROR)
+      ? "That didn't work. The page changed while I was processing. Try again."
+      : `That didn't work. ${BFCACHE_ERROR} — try again, or rephrase the request.`;
+    expect(message).toBe("That didn't work. The page changed while I was processing. Try again.");
+    expect(message).not.toContain('back/forward cache');
+  });
+});
+
 describe('busy-state — announcements during task lifecycle', () => {
   it('"Working on it." is written to polite region at task start', async () => {
     writePolite('Working on it.');

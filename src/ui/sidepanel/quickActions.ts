@@ -70,3 +70,9 @@ export async function touchQuickAction(id: string): Promise<void> {
   all[idx] = { ...all[idx], lastUsedAt: Date.now() };
   await saveAll(all);
 }
+
+// Researcher "reset for new participant" tool — wipes every saved action
+// across every domain.
+export async function clearAllQuickActions(): Promise<void> {
+  await saveAll([]);
+}

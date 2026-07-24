@@ -106,6 +106,69 @@ export function isOutlineQuestion(question: string): boolean {
   );
 }
 
+// ── Length-constraint parsing ────────────────────────────────────────────────
+// Small on-device models routinely ignore length instructions that only live
+// in the prompt text ("summarize this page in 10 words" → a full paragraph
+// anyway) — confirmed live. So a length constraint parsed from the question
+// clamps chatComplete's max_tokens directly, which actually enforces it,
+// rather than relying solely on the model to self-limit.
+
+const LENGTH_WORD_TO_NUM: Record<string, number> = {
+  one: 1, two: 2, three: 3, four: 4, five: 5,
+  six: 6, seven: 7, eight: 8, nine: 9, ten: 10,
+};
+
+// Phrase → target word count, checked as substrings against the lowercased
+// question. Order matters: more specific phrases first so e.g. "one sentence"
+// doesn't fall through to a looser match.
+const BRIEF_WORD_TARGETS: Array<[string, number]> = [
+  ['one word', 3],
+  ['a word', 3],
+  ['one sentence', 20],
+  ['a sentence', 20],
+  ['briefly', 30],
+  ['brief', 30],
+  ['concisely', 30],
+  ['concise', 30],
+  ['short answer', 30],
+  ['in short', 30],
+];
+
+// Parses an explicit word-count target from phrasing like "in 10 words",
+// "in about five words", "briefly", "one sentence". Returns null when the
+// question carries no length constraint at all.
+export function parseLengthConstraintWords(question: string): number | null {
+  const q = question.toLowerCase();
+
+  const numM = q.match(/\b(\d+)\s+words?\b/);
+  if (numM) return parseInt(numM[1], 10);
+
+  const wordNumM = q.match(/\b(one|two|three|four|five|six|seven|eight|nine|ten)\s+words?\b/);
+  if (wordNumM) return LENGTH_WORD_TO_NUM[wordNumM[1]] ?? null;
+
+  for (const [phrase, words] of BRIEF_WORD_TARGETS) {
+    if (q.includes(phrase)) return words;
+  }
+
+  return null;
+}
+
+const TOKENS_PER_WORD = 1.3; // rough average for English text
+const LENGTH_CONSTRAINT_BUFFER = 1.4; // headroom so the model can land on a full sentence
+const LENGTH_CONSTRAINT_MIN_TOKENS = 12; // enough for a handful of words plus punctuation
+
+// Converts a target word count into a max_tokens clamp. Generous enough that
+// the model isn't cut off mid-word, tight enough that "in 10 words" can't
+// balloon into a paragraph.
+export function wordsToMaxTokens(words: number): number {
+  return Math.max(LENGTH_CONSTRAINT_MIN_TOKENS, Math.ceil(words * TOKENS_PER_WORD * LENGTH_CONSTRAINT_BUFFER));
+}
+
+function lengthDirective(targetWords: number | null): string {
+  if (targetWords === null) return '';
+  return `\n\nRespond in no more than ${targetWords} words. Do not pad the response to reach that length — shorter is fine if it fully answers.`;
+}
+
 // ── Summary intent detection ─────────────────────────────────────────────────
 
 export function isSummaryRequest(question: string): boolean {
@@ -171,6 +234,63 @@ function segmentsBelongToHeading(segments: Segment[], heading: Heading): Segment
   });
 }
 
+// ── Flattened list detection (summary-context input sanitization) ───────────
+// Wikipedia infobox tables (trophy years, season-by-season stats, etc.) are
+// sometimes extracted as a single segment of raw comma-joined values, e.g.
+// "1930, 1936, 1950, 1971, ...". Feeding that verbatim into a small on-device
+// model's context causes pattern-continuation degeneration: the model sees a
+// repeating token pattern in its own context and keeps extending it instead
+// of summarizing. retrieveByKeyword's 6-segment curation naturally avoids
+// pulling in whole tables like this; buildSummaryContext's raw 10k-char
+// budget does not, so detection has to happen before the text is included.
+
+const FLATTENED_LIST_MIN_ITEMS = 8;
+const FLATTENED_LIST_ITEM_MAX_LENGTH = 20;
+const FLATTENED_LIST_NUMERIC_THRESHOLD = 0.7;
+const FLATTENED_LIST_SHORT_ITEM_THRESHOLD = 0.85;
+
+function splitListItems(text: string): string[] {
+  return text.split(/,\s*/).map(s => s.trim()).filter(Boolean);
+}
+
+function isShortNumericToken(item: string): boolean {
+  return /^\d{1,4}(?:[-–]\d{1,4})?(?:st|nd|rd|th)?$/.test(item);
+}
+
+export function isFlattenedListSegment(text: string): boolean {
+  const items = splitListItems(text);
+  if (items.length < FLATTENED_LIST_MIN_ITEMS) return false;
+
+  const numericFraction = items.filter(isShortNumericToken).length / items.length;
+  if (numericFraction >= FLATTENED_LIST_NUMERIC_THRESHOLD) return true;
+
+  const shortFraction =
+    items.filter(i => i.length > 0 && i.length <= FLATTENED_LIST_ITEM_MAX_LENGTH).length / items.length;
+  if (items.length >= 12 && shortFraction >= FLATTENED_LIST_SHORT_ITEM_THRESHOLD) return true;
+
+  return false;
+}
+
+export function compressFlattenedList(text: string): string {
+  const items = splitListItems(text);
+  const numericItems = items.filter(isShortNumericToken);
+
+  if (numericItems.length / items.length >= FLATTENED_LIST_NUMERIC_THRESHOLD) {
+    const nums = numericItems.map(i => parseInt(i, 10)).filter(n => !Number.isNaN(n));
+    if (nums.length >= 2) {
+      const min = Math.min(...nums);
+      const max = Math.max(...nums);
+      return `[list of ${items.length} similar numeric entries, ranging ${min}-${max}]`;
+    }
+  }
+
+  return `[list of ${items.length} similar repeated items, e.g. "${items[0]}"]`;
+}
+
+function sanitizeForSummaryContext(text: string): string {
+  return isFlattenedListSegment(text) ? compressFlattenedList(text) : text;
+}
+
 // ── Document summarization ───────────────────────────────────────────────────
 
 function buildSummaryContext(segments: Segment[]): { contextText: string; usedSegments: number } {
@@ -178,8 +298,9 @@ function buildSummaryContext(segments: Segment[]): { contextText: string; usedSe
   let chars = 0;
 
   for (const segment of segments) {
-    const text = segment.text.trim();
-    if (!text) continue;
+    const raw = segment.text.trim();
+    if (!raw) continue;
+    const text = sanitizeForSummaryContext(raw);
 
     const nextLength = chars === 0 ? text.length : chars + 2 + text.length;
     if (nextLength > SUMMARY_CONTEXT_CHAR_BUDGET) {
@@ -196,7 +317,10 @@ function buildSummaryContext(segments: Segment[]): { contextText: string; usedSe
   return { contextText: parts.join('\n\n'), usedSegments: parts.length };
 }
 
-export async function summarizePage(pageData: { segments: Segment[] }): Promise<string> {
+export async function summarizePage(
+  pageData: { segments: Segment[] },
+  targetWords: number | null = null,
+): Promise<string> {
   console.log('[ScreenAgent:summary] Summary request detected (full-page)');
   console.log('[ScreenAgent:summary] Total segments:', pageData.segments.length);
 
@@ -209,25 +333,32 @@ export async function summarizePage(pageData: { segments: Segment[] }): Promise<
     return "I couldn't find readable page content to summarize.";
   }
 
-  const answer = await chatComplete([
-    {
-      role: 'system',
-      content:
-        'You are summarizing a web page for a blind or low-vision user.\n\n'
-        + 'Produce a concise but informative overview.\n\n'
-        + 'Include:\n'
-        + '- what the page is about\n'
-        + '- the most important topics\n'
-        + '- major people, places, or concepts\n'
-        + '- avoid unnecessary detail\n'
-        + '- do not invent information\n'
-        + '- only use the provided page content.',
-    },
-    {
-      role: 'user',
-      content: `Summarize this page.\n\nPage content:\n${contextText}`,
-    },
-  ]);
+  const answer = await chatComplete(
+    [
+      {
+        role: 'system',
+        content:
+          'You are summarizing a web page for a blind or low-vision user.\n\n'
+          + 'Produce a concise but informative overview.\n\n'
+          + 'Include:\n'
+          + '- what the page is about\n'
+          + '- the most important topics\n'
+          + '- major people, places, or concepts\n'
+          + '- avoid unnecessary detail\n'
+          + '- do not invent information\n'
+          + '- only use the provided page content.\n\n'
+          + 'If the content contains a long list of similar repeated items (years, statistics, '
+          + 'table rows), describe the pattern briefly instead of listing every item.'
+          + lengthDirective(targetWords),
+      },
+      {
+        role: 'user',
+        content: `Summarize this page.\n\nPage content:\n${contextText}`,
+      },
+    ],
+    'qa',
+    targetWords !== null ? { maxTokens: wordsToMaxTokens(targetWords) } : undefined,
+  );
 
   return answer.trim() || "I couldn't summarize this page from the available content.";
 }
@@ -240,6 +371,7 @@ export async function summarizePage(pageData: { segments: Segment[] }): Promise<
 export async function summarizePageSection(
   heading: Heading,
   segments: Segment[],
+  targetWords: number | null = null,
 ): Promise<string> {
   console.log('[ScreenAgent:summary] Summary request detected (section):', heading.text);
   console.log('[ScreenAgent:summary] Section segments:', segments.length);
@@ -253,25 +385,32 @@ export async function summarizePageSection(
     return `I couldn't find readable content for the "${heading.text}" section. It may use a format I can't read yet, like a table or image.`;
   }
 
-  const answer = await chatComplete([
-    {
-      role: 'system',
-      content:
-        'You are summarizing one section of a web page for a blind or low-vision user.\n\n'
-        + 'Produce a concise but informative overview of ONLY this section.\n\n'
-        + 'Include:\n'
-        + '- what the section covers\n'
-        + '- the most important points\n'
-        + '- major people, places, or concepts\n'
-        + '- avoid unnecessary detail\n'
-        + '- do not invent information\n'
-        + '- only use the provided section content.',
-    },
-    {
-      role: 'user',
-      content: `Summarize the "${heading.text}" section.\n\nSection content:\n${contextText}`,
-    },
-  ]);
+  const answer = await chatComplete(
+    [
+      {
+        role: 'system',
+        content:
+          'You are summarizing one section of a web page for a blind or low-vision user.\n\n'
+          + 'Produce a concise but informative overview of ONLY this section.\n\n'
+          + 'Include:\n'
+          + '- what the section covers\n'
+          + '- the most important points\n'
+          + '- major people, places, or concepts\n'
+          + '- avoid unnecessary detail\n'
+          + '- do not invent information\n'
+          + '- only use the provided section content.\n\n'
+          + 'If the content contains a long list of similar repeated items (years, statistics, '
+          + 'table rows), describe the pattern briefly instead of listing every item.'
+          + lengthDirective(targetWords),
+      },
+      {
+        role: 'user',
+        content: `Summarize the "${heading.text}" section.\n\nSection content:\n${contextText}`,
+      },
+    ],
+    'qa',
+    targetWords !== null ? { maxTokens: wordsToMaxTokens(targetWords) } : undefined,
+  );
 
   return answer.trim() || `I couldn't summarize the "${heading.text}" section from the available content.`;
 }
@@ -309,32 +448,64 @@ export function resolveDirectionalScroll(target: string): DirectionalScroll | nu
 
 // ── answerQuestion ─────────────────────────────────────────────────────────────
 
+// `source` names the single segment an answer was grounded to — deliberately
+// narrow. It is set ONLY when heading-scoped retrieval (segmentsBelongToHeading)
+// resolves to exactly one segment: the one case where the model's context
+// contained a single, identifiable piece of page content and nothing else.
+// Every other path returns `source: null`, honestly:
+//   - summaries and outline answers always synthesize across many segments
+//     by design (see buildSummaryContext) — there is no single source to name
+//   - a heading match with more than one segment has no way to tell which of
+//     those segments the final wording actually drew from
+//   - keyword retrieval (retrieveByKeyword) always returns 3-6 segments
+//     regardless of relevance (see its backfill logic below), so `.length`
+//     is never a usable single-source signal there either
+// Even in the one case where `source` is set, this is NOT a verified,
+// generation-time citation — there's no way to inspect what the model
+// actually attended to internally, and it can still paraphrase, omit, or
+// (rarely) drift from the given text. What IS true, and all this claims, is
+// that this was the only segment retrieved and handed to the model as
+// context for this specific answer.
+export interface AnswerResult {
+  answer: string;
+  source: Segment | null;
+}
+
 export async function answerQuestion(
   question: string,
   pageData: { headings: Heading[]; segments: Segment[] },
-): Promise<string> {
+): Promise<AnswerResult> {
   // 1. Resolve heading match first — summary requests need this to scope
   //    correctly (e.g. "summarize the Awards section" should not pull in
   //    the rest of the page).
   const heading = findMatchingHeading(question, pageData.headings);
 
+  // Explicit length constraints ("in 10 words", "briefly") clamp max_tokens
+  // directly rather than relying on the model to self-limit from prompt text
+  // alone — confirmed live that small on-device models ignore the latter.
+  const targetWords = parseLengthConstraintWords(question);
+
   // 2. Summary/overview requests: scope to the matched section when the
-  //    question names one, otherwise summarize the whole page.
+  //    question names one, otherwise summarize the whole page. Always
+  //    multi-source — never grounded to a single segment.
   if (isSummaryRequest(question)) {
     if (heading) {
       const sectionSegments = segmentsBelongToHeading(pageData.segments, heading);
-      return summarizePageSection(heading, sectionSegments);
+      const answer = await summarizePageSection(heading, sectionSegments, targetWords);
+      return { answer, source: null };
     }
-    return summarizePage(pageData);
+    const answer = await summarizePage(pageData, targetWords);
+    return { answer, source: null };
   }
 
-  // 3. Outline questions: answer from headings list directly
+  // 3. Outline questions: answer from headings list directly — also always
+  //    multi-source (it's the whole outline).
   if (isOutlineQuestion(question) && pageData.headings.length > 0) {
     const lines = pageData.headings
       .filter(h => h.level <= 3)
       .map(h => `${'  '.repeat(Math.max(0, h.level - 1))}- ${h.text}`)
       .join('\n');
-    return `The main sections of this page are:\n${lines}`;
+    return { answer: `The main sections of this page are:\n${lines}`, source: null };
   }
 
   // 4. Section-targeted retrieval: question names a specific heading
@@ -342,28 +513,50 @@ export async function answerQuestion(
   if (heading) {
     segments = segmentsBelongToHeading(pageData.segments, heading);
     if (segments.length === 0) {
-      return `I couldn't find readable content for the "${heading.text}" section. It may use a format I can't read yet, like a table or image.`;
+      return {
+        answer: `I couldn't find readable content for the "${heading.text}" section. It may use a format I can't read yet, like a table or image.`,
+        source: null,
+      };
     }
   } else {
     // 5. Keyword retrieval with stopword filtering and lead-paragraph fallback
     segments = retrieveByKeyword(question, pageData.segments);
     if (segments.length === 0) {
-      return "I couldn't find relevant content on this page to answer that question.";
+      return { answer: "I couldn't find relevant content on this page to answer that question.", source: null };
     }
   }
 
   const contextText = segments.map(s => s.text).join('\n\n');
-  const answer = await chatComplete([
-    {
-      role: 'system',
-      content:
-        "Answer the user's question about this web page using only the provided page content. Be concise and direct. If the content doesn't contain the answer, say so honestly.",
-    },
-    {
-      role: 'user',
-      content: `${question}\n\nPage content:\n${contextText}`,
-    },
-  ]);
+  const rawAnswer = await chatComplete(
+    [
+      {
+        role: 'system',
+        content:
+          "Answer the user's question about this web page using only the provided page content. Be concise and direct. If the content doesn't contain the answer, say so honestly."
+          + lengthDirective(targetWords),
+      },
+      {
+        role: 'user',
+        content: `${question}\n\nPage content:\n${contextText}`,
+      },
+    ],
+    'qa',
+    targetWords !== null ? { maxTokens: wordsToMaxTokens(targetWords) } : undefined,
+  );
 
-  return answer.trim() || "I couldn't find an answer to that question.";
+  const answerText = rawAnswer.trim() || "I couldn't find an answer to that question.";
+
+  // Single-source guarantee: only a heading match narrowed to exactly one
+  // segment qualifies (see the AnswerResult comment above). This also
+  // correctly excludes the keyword-retrieval branch above without a separate
+  // check — `heading` is only truthy when the segmentsBelongToHeading branch
+  // was taken.
+  if (heading && segments.length === 1) {
+    return {
+      answer: `${answerText}\n\nFrom the "${heading.text}" section.`,
+      source: segments[0],
+    };
+  }
+
+  return { answer: answerText, source: null };
 }

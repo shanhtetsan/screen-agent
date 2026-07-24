@@ -3,7 +3,8 @@ import { parseAction } from './tools';
 import type { AgentAction } from './tools';
 import { getSystemPrompt, assembleUserPrompt } from './prompts';
 import { answerQuestion, findMatchingHeading, resolveDirectionalScroll } from './qa';
-import { findFillableCandidate, isIdenticalRepeat, isUnproductiveRepeat } from './corrections';
+import { findFillableCandidate, getFillableFields, isIdenticalRepeat, isUnproductiveRepeat } from './corrections';
+import type { FillableField } from './corrections';
 import { checkDestructiveGate } from './safety';
 import { MessageType } from '../shared/messages';
 import type { ChromeMessage } from '../shared/messages';
@@ -52,7 +53,14 @@ export type LoopStatus = 'observing' | 'thinking' | 'acting' | 'done';
 export interface LoopCallbacks {
   onStep?: (step: number, action: AgentAction, result: ToolResult) => void;
   onStatus?: (status: LoopStatus) => void;
-  onTraceStep?: (step: { label: string; status: 'done' | 'error' }) => void;
+  // speakAloud: false marks a trace step whose label is about to be immediately
+  // superseded by a fuller spoken result (answer_question's answer,
+  // navigate_to_section's success/failure message) — useLoop.ts still records
+  // it in the visible trace and announces it via aria-live, but skips the
+  // tts.speak() call so it isn't cut off mid-word by the very next tts.speak()
+  // a tick later. Omitted (or true) for ordinary in-progress steps (clicks,
+  // typing, scrolling), which have no following spoken announcement of their own.
+  onTraceStep?: (step: { label: string; status: 'done' | 'error'; speakAloud?: boolean }) => void;
 }
 
 export interface LoopResult {
@@ -64,6 +72,15 @@ export interface LoopResult {
   // condition. useLoop.ts uses this to suppress the usual result announcement —
   // the "Stopped." confirmation is the only thing that should be heard.
   cancelled?: boolean;
+  // Set when the loop failed on two consecutive search/input_text attempts AND
+  // the page has 2+ fillable fields — useLoop.ts offers guided field-by-field
+  // filling instead of just reporting the flat failure in `message`.
+  suggestGuidedForm?: { fields: FillableField[] };
+  // Only set (and only ever non-null) for a completed answer_question step —
+  // see qa.ts's answerQuestion for exactly when this is non-null (a heading
+  // match narrowed to exactly one segment) versus null (every other path).
+  // Not present at all for any other tool.
+  source?: Segment | null;
 }
 
 // ── Cancellation ───────────────────────────────────────────────────────────────
@@ -198,6 +215,10 @@ export async function runLoop(
       });
     } catch (err) {
       // Page is navigating (loading new content). The prior click caused this.
+      // (search doesn't need a branch here — a successful search always
+      // short-circuits and returns before any subsequent EXTRACT_PAGE call;
+      // see the comment at the search short-circuit below. If that short-circuit
+      // is ever removed, reassess whether this gate needs a search branch too.)
       const errText = String(err).toLowerCase();
       const isChannelClosed =
         errText.includes('receiving end does not exist') ||
@@ -333,11 +354,13 @@ export async function runLoop(
 
     // ── 3a. Terminal: Q&A — answered by QA module, not content script ─────────
     if (action.tool === 'answer_question') {
-      const answer = await answerQuestion(action.params.question, pageData);
-      callbacks.onTraceStep?.({ label: 'Found answer', status: 'done' });
+      const { answer, source } = await answerQuestion(action.params.question, pageData);
+      // speakAloud: false — the answer itself is spoken immediately after this
+      // (see useLoop.ts), which would otherwise stop() this label mid-word.
+      callbacks.onTraceStep?.({ label: 'Found answer', status: 'done', speakAloud: false });
       callbacks.onStep?.(step, action, { success: true, message: answer });
       callbacks.onStatus?.('done');
-      return { success: true, message: answer, steps: step };
+      return { success: true, message: answer, source, steps: step };
     }
 
     // ── 3b. Terminal: navigate_to_section — scroll heading into view ───────────
@@ -380,7 +403,9 @@ export async function runLoop(
       const navTraceLabel = navResult.success
         ? `Navigated to "${target}"`
         : `Could not find "${target}"`;
-      callbacks.onTraceStep?.({ label: navTraceLabel, status: navResult.success ? 'done' : 'error' });
+      // speakAloud: false — navResult.message is spoken immediately after this
+      // (see useLoop.ts), which would otherwise stop() this label mid-word.
+      callbacks.onTraceStep?.({ label: navTraceLabel, status: navResult.success ? 'done' : 'error', speakAloud: false });
       callbacks.onStep?.(step, action, navResult);
       callbacks.onStatus?.('done');
       return { success: navResult.success, message: navResult.message, steps: step };
@@ -483,15 +508,16 @@ export async function runLoop(
         params: action.params as Record<string, unknown>,
       });
     } catch (err) {
-      // When a click causes a full page navigation, Chrome closes the message
-      // channel before the content script can respond. Detect this by the error
-      // text and treat it as a successful open, not a hard error.
+      // When a click or search causes a full page navigation, Chrome closes
+      // the message channel before the content script can respond (search's
+      // requestSubmit()/Enter-key path navigates just like a click). Detect
+      // this by the error text and treat it as a success, not a hard error.
       const errText = String(err).toLowerCase();
       const isChannelClosed =
         errText.includes('receiving end does not exist') ||
         errText.includes('message port closed') ||
         errText.includes('port closed');
-      if (action.tool === 'click_element' && isChannelClosed) {
+      if (isChannelClosed && action.tool === 'click_element') {
         const clickIdx = (action.params as Record<string, unknown>).index as number | undefined;
         const clickedEl = clickIdx !== undefined
           ? pageData.elements.find(e => e.index === clickIdx)
@@ -502,6 +528,14 @@ export async function runLoop(
         }
         callbacks.onStatus?.('done');
         return { success: true, message: `Opened ${openedLabel}.`, steps: step };
+      }
+      if (isChannelClosed && action.tool === 'search') {
+        const query = String((action.params as Record<string, unknown>).query ?? '');
+        if (DEBUG) {
+          console.log(`[ScreenAgent:loop] Channel closed on search "${query}" — treating as navigation success`);
+        }
+        callbacks.onStatus?.('done');
+        return { success: true, message: `Searched for "${query}".`, steps: step };
       }
       // Genuinely unexpected failure (not a navigation-caused channel close).
       // Log the actual cause here — the generic catch in useLoop.ts cannot
@@ -571,6 +605,10 @@ export async function runLoop(
     // Successful search fills + submits, which always navigates.
     // The URL sentinel will catch the navigation on the next iteration, but we
     // can short-circuit here — there is no further action to take after search.
+    // This is also why the EXTRACT_PAGE catch above doesn't need a 'search'
+    // branch: a successful search always returns here, before any subsequent
+    // EXTRACT_PAGE call could ever hit that gate. If this short-circuit is
+    // ever removed, reassess whether that gate needs widening too.
     if (result.success && action.tool === 'search') {
       callbacks.onStatus?.('done');
       return { success: true, message: result.message, steps: step };
@@ -584,11 +622,27 @@ export async function runLoop(
       const prevStep = history[history.length - 2];
       if (prevStep && !prevStep.result.success) {
         callbacks.onStatus?.('done');
-        return {
+        const flatFailure: LoopResult = {
           success: false,
           message: `I couldn't complete "${task}". ${result.message} Try rephrasing the request or breaking it into smaller steps.`,
           steps: step,
         };
+
+        // Narrow, additive branch: both failed steps were fill attempts AND the
+        // page has 2+ fillable fields → offer guided form filling instead of
+        // just the flat failure. Any other failure pattern (different tools,
+        // or fewer than 2 fillable fields) falls through to flatFailure unchanged.
+        const bothFillAttempts =
+          (action.tool === 'search' || action.tool === 'input_text') &&
+          (prevStep.tool === 'search' || prevStep.tool === 'input_text');
+        if (bothFillAttempts) {
+          const fillableFields = getFillableFields(pageData.elements);
+          if (fillableFields.length >= 2) {
+            return { ...flatFailure, suggestGuidedForm: { fields: fillableFields } };
+          }
+        }
+
+        return flatFailure;
       }
     }
 

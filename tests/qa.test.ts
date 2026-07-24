@@ -37,6 +37,10 @@ import {
   isSummaryRequest,
   summarizePage,
   answerQuestion,
+  isFlattenedListSegment,
+  compressFlattenedList,
+  parseLengthConstraintWords,
+  wordsToMaxTokens,
 } from '../src/agent/qa';
 import { extractHeadings } from '../src/content/extraction/headings';
 import { extractSegments } from '../src/content/extraction/segments';
@@ -178,10 +182,13 @@ describe('answerQuestion — routing', () => {
     const { chatComplete } = await import('../src/agent/llm');
     vi.mocked(chatComplete).mockClear();
 
-    const answer = await answerQuestion('summarize this page', { headings, segments });
+    const result = await answerQuestion('summarize this page', { headings, segments });
 
     expect(chatComplete).toHaveBeenCalledOnce();
-    expect(answer).toBe('This is a mocked LLM answer.');
+    expect(result.answer).toBe('This is a mocked LLM answer.');
+    // Summaries always synthesize across many segments by design — never a
+    // single source, regardless of how few segments the page actually has.
+    expect(result.source).toBeNull();
 
     const messages = vi.mocked(chatComplete).mock.calls[0][0];
     expect(messages[0].content).toMatch(/summarizing a web page/i);
@@ -193,35 +200,177 @@ describe('answerQuestion — routing', () => {
     const { chatComplete } = await import('../src/agent/llm');
     vi.mocked(chatComplete).mockClear();
 
-    const answer = await answerQuestion('what are the main sections', { headings, segments });
+    const result = await answerQuestion('what are the main sections', { headings, segments });
 
     expect(chatComplete).not.toHaveBeenCalled();
-    expect(answer).toMatch(/sections of this page/i);
-    expect(answer).toContain('History');
-    expect(answer).toContain('Players');
+    expect(result.answer).toMatch(/sections of this page/i);
+    expect(result.answer).toContain('History');
+    expect(result.answer).toContain('Players');
+    // The outline answer IS the whole page's structure — never one source.
+    expect(result.source).toBeNull();
   });
 
-  it('section-specific question retrieves segments for that heading and calls LLM', async () => {
+  it('section-specific question with a MULTI-segment heading match calls LLM but returns source: null', async () => {
     const { chatComplete } = await import('../src/agent/llm');
     vi.mocked(chatComplete).mockClear();
 
-    const answer = await answerQuestion('tell me about the history', { headings, segments });
+    const result = await answerQuestion('tell me about the history', { headings, segments });
 
     expect(chatComplete).toHaveBeenCalledOnce();
-    expect(answer).toBe('This is a mocked LLM answer.');
+    expect(result.answer).toBe('This is a mocked LLM answer.');
     const messages = vi.mocked(chatComplete).mock.calls[0][0];
     expect(messages[0].content).toMatch(/Answer the user's question/i);
+    // The "History" heading in this fixture resolves to many segments
+    // (verified: 9) — with more than one segment in the model's context,
+    // there's no way to say which one the answer actually came from.
+    expect(result.source).toBeNull();
+    expect(result.answer).not.toMatch(/From the/);
   });
 
-  it('honest degradation: heading with no matching segments returns not-found message', async () => {
+  it('heading match narrowed to exactly ONE segment sets source to that segment and appends a "From the X section" line', async () => {
+    const { chatComplete } = await import('../src/agent/llm');
+    vi.mocked(chatComplete).mockClear();
+    vi.mocked(chatComplete).mockResolvedValueOnce('The deadline is March 1st.');
+
+    // Manufactured (not from the Wikipedia fixture): the fixture's real
+    // headings all resolve to multiple segments (see the test above), so
+    // there's no naturally-occurring single-segment section to test against.
+    const dedicatedHeading: Heading = { level: 2, text: 'Deadline', xpath: 'div/h2-deadline-test' };
+    const singleSegment: Segment = {
+      tag: 'p',
+      text: 'The application deadline is March 1st.',
+      xpath: 'div/p-deadline-test',
+      parentHeading: { text: 'Deadline', level: 2, xpath: 'div/h2-deadline-test' },
+    };
+    const fakePageData = { headings: [dedicatedHeading], segments: [singleSegment] };
+
+    const result = await answerQuestion('tell me about the deadline', fakePageData);
+
+    expect(result.source).toEqual(singleSegment);
+    expect(result.answer).toContain('The deadline is March 1st.');
+    expect(result.answer).toContain('From the "Deadline" section.');
+  });
+
+  it('keyword retrieval (no heading match) always returns source: null, even with a decisive top match', async () => {
+    const { chatComplete } = await import('../src/agent/llm');
+    vi.mocked(chatComplete).mockClear();
+
+    // retrieveByKeyword always returns 3-6 segments regardless of relevance
+    // (backfill logic) — segment count is never a usable single-source
+    // signal on this path, so source must always be null here.
+    const result = await answerQuestion('who is kempes', { headings, segments });
+
+    expect(chatComplete).toHaveBeenCalledOnce();
+    expect(result.source).toBeNull();
+  });
+
+  it('honest degradation: heading with no matching segments returns not-found message and source: null', async () => {
     // Manufacture a heading whose name doesn't match any segment's parentHeading
     const ghostHeading: Heading = { level: 2, text: 'References', xpath: 'div/h2' };
     const fakePageData = { headings: [...headings, ghostHeading], segments };
 
-    const answer = await answerQuestion('what are the references', fakePageData);
+    const result = await answerQuestion('what are the references', fakePageData);
 
-    expect(answer).toMatch(/couldn't find readable content/i);
-    expect(answer).toContain('References');
+    expect(result.answer).toMatch(/couldn't find readable content/i);
+    expect(result.answer).toContain('References');
+    expect(result.source).toBeNull();
+  });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// parseLengthConstraintWords / wordsToMaxTokens
+// ─────────────────────────────────────────────────────────────────────────────
+// Small on-device models ignore length instructions carried only in the
+// prompt text — "summarize this page in 10 words" produced a full paragraph
+// in live testing. These parse the constraint so it can clamp max_tokens.
+
+describe('parseLengthConstraintWords', () => {
+  it('parses "in N words"', () => {
+    expect(parseLengthConstraintWords('summarize this page in 10 words')).toBe(10);
+  });
+
+  it('parses "in about N words"', () => {
+    expect(parseLengthConstraintWords('summarize in about 5 words')).toBe(5);
+  });
+
+  it('parses spelled-out word counts', () => {
+    expect(parseLengthConstraintWords('answer in five words')).toBe(5);
+  });
+
+  it('parses "briefly"', () => {
+    expect(parseLengthConstraintWords('summarize this page briefly')).toBe(30);
+  });
+
+  it('parses "one sentence"', () => {
+    expect(parseLengthConstraintWords('answer in one sentence')).toBe(20);
+  });
+
+  it('returns null when the question carries no length constraint', () => {
+    expect(parseLengthConstraintWords('summarize this page')).toBeNull();
+    expect(parseLengthConstraintWords('what is the history section about')).toBeNull();
+  });
+});
+
+describe('wordsToMaxTokens', () => {
+  it('scales roughly with word count', () => {
+    expect(wordsToMaxTokens(10)).toBeGreaterThan(wordsToMaxTokens(3));
+    expect(wordsToMaxTokens(100)).toBeGreaterThan(wordsToMaxTokens(10));
+  });
+
+  it('floors at a sane minimum for very short targets', () => {
+    expect(wordsToMaxTokens(1)).toBeGreaterThanOrEqual(12);
+  });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// answerQuestion — length constraints actually clamp the LLM call
+// ─────────────────────────────────────────────────────────────────────────────
+
+describe('answerQuestion — length constraints', () => {
+  it('"summarize this page in 10 words" clamps max_tokens on the summary call', async () => {
+    const { chatComplete } = await import('../src/agent/llm');
+    vi.mocked(chatComplete).mockClear();
+
+    await answerQuestion('summarize this page in 10 words', { headings, segments });
+
+    expect(chatComplete).toHaveBeenCalledOnce();
+    const [messages, purpose, options] = vi.mocked(chatComplete).mock.calls[0];
+    expect(messages[0].content).toMatch(/no more than 10 words/i);
+    expect(purpose).toBe('qa');
+    expect(options?.maxTokens).toBe(wordsToMaxTokens(10));
+    expect(options?.maxTokens).toBeLessThan(100); // nowhere near enough for a full paragraph
+  });
+
+  it('a plain summary request (no length constraint) does not pass maxTokens', async () => {
+    const { chatComplete } = await import('../src/agent/llm');
+    vi.mocked(chatComplete).mockClear();
+
+    await answerQuestion('summarize this page', { headings, segments });
+
+    const [, , options] = vi.mocked(chatComplete).mock.calls[0];
+    expect(options).toBeUndefined();
+  });
+
+  it('a length constraint on a section summary also clamps max_tokens', async () => {
+    const { chatComplete } = await import('../src/agent/llm');
+    vi.mocked(chatComplete).mockClear();
+
+    await answerQuestion('summarize the history section in 10 words', { headings, segments });
+
+    const [messages, , options] = vi.mocked(chatComplete).mock.calls[0];
+    expect(messages[0].content).toMatch(/no more than 10 words/i);
+    expect(options?.maxTokens).toBe(wordsToMaxTokens(10));
+  });
+
+  it('a length constraint on a general (non-summary) question also clamps max_tokens', async () => {
+    const { chatComplete } = await import('../src/agent/llm');
+    vi.mocked(chatComplete).mockClear();
+
+    await answerQuestion('tell me about the history in 10 words', { headings, segments });
+
+    const [messages, , options] = vi.mocked(chatComplete).mock.calls[0];
+    expect(messages[0].content).toMatch(/no more than 10 words/i);
+    expect(options?.maxTokens).toBe(wordsToMaxTokens(10));
   });
 });
 
@@ -259,5 +408,102 @@ describe('summarizePage', () => {
 
     expect(chatComplete).not.toHaveBeenCalled();
     expect(answer).toMatch(/couldn't find readable page content/i);
+  });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Flattened-list detection — input-side fix for summarization degeneration.
+// A Wikipedia infobox trophy-count table extracted as a single flattened
+// segment (e.g. "1930, 1931, 1932, ...") must never reach buildSummaryContext's
+// output verbatim: a repeating token pattern in the model's own context causes
+// small autoregressive models to continue the pattern instead of summarizing.
+// ─────────────────────────────────────────────────────────────────────────────
+
+describe('isFlattenedListSegment / compressFlattenedList', () => {
+  it('detects a synthetic flattened numeric list', () => {
+    const years = '1930, 1931, 1932, 1933, 1934, 1935, 1936, 1937, 1938, 1939, 1940';
+    expect(isFlattenedListSegment(years)).toBe(true);
+  });
+
+  it('real bug-report case: Arsenal FA Cup winning years (14 titles) is detected', () => {
+    // Arsenal's actual FA Cup-winning years, as they'd appear flattened out of a
+    // Wikipedia infobox honours-table cell — the shape from the original report.
+    const arsenalFaCupYears =
+      '1930, 1936, 1950, 1971, 1979, 1993, 1998, 2002, 2003, 2005, 2014, 2015, 2017, 2020';
+    expect(isFlattenedListSegment(arsenalFaCupYears)).toBe(true);
+
+    const compressed = compressFlattenedList(arsenalFaCupYears);
+    expect(compressed).not.toContain('1936, 1950');
+    expect(compressed).toMatch(/1930-2020/);
+  });
+
+  it('does not flag normal prose, even prose with several commas', () => {
+    const prose =
+      'Diego Maradona is widely regarded as one of the greatest football players of all time, '
+      + 'known for his vision, dribbling, and the "Hand of God" goal against England in the 1986 World Cup.';
+    expect(isFlattenedListSegment(prose)).toBe(false);
+  });
+
+  it('does not flag a short list (below the item-count threshold)', () => {
+    expect(isFlattenedListSegment('red, green, blue')).toBe(false);
+  });
+});
+
+describe('summarizePage — flattened-list input sanitization', () => {
+  it('compresses a flattened numeric-list segment before it reaches the LLM context', async () => {
+    const { chatComplete } = await import('../src/agent/llm');
+    vi.mocked(chatComplete).mockClear();
+
+    const yearsList = '1930, 1931, 1932, 1933, 1934, 1935, 1936, 1937, 1938, 1939, 1940';
+    const fakeSegments: Segment[] = [
+      {
+        tag: 'p',
+        text: 'The team was founded in 1886 and has a long history of domestic success.',
+        xpath: 'p/0',
+        parentHeading: null,
+      },
+      { tag: 'td', text: yearsList, xpath: 'td/0', parentHeading: null },
+    ];
+
+    await summarizePage({ segments: fakeSegments });
+
+    const messages = vi.mocked(chatComplete).mock.calls[0][0];
+    const content = messages[1].content;
+    expect(content).not.toContain(yearsList);
+    expect(content).not.toMatch(/1932, 1933, 1934/);
+    expect(content).toMatch(/\[list of \d+ similar/);
+  });
+
+  it('non-regression: normal prose segments pass through unchanged', async () => {
+    const { chatComplete } = await import('../src/agent/llm');
+    vi.mocked(chatComplete).mockClear();
+
+    const prose =
+      'Diego Maradona is widely regarded as one of the greatest football players of all time, '
+      + 'known for his vision, dribbling, and the "Hand of God" goal against England in the 1986 World Cup.';
+    const fakeSegments: Segment[] = [{ tag: 'p', text: prose, xpath: 'p/0', parentHeading: null }];
+
+    await summarizePage({ segments: fakeSegments });
+
+    const messages = vi.mocked(chatComplete).mock.calls[0][0];
+    expect(messages[1].content).toContain(prose);
+  });
+
+  it('both summarization system prompts instruct the model to compress repeated-item patterns', async () => {
+    const { chatComplete } = await import('../src/agent/llm');
+    vi.mocked(chatComplete).mockClear();
+
+    await summarizePage({ segments: [{ tag: 'p', text: 'Some page content.', xpath: 'p/0', parentHeading: null }] });
+    const pageMessages = vi.mocked(chatComplete).mock.calls[0][0];
+    expect(pageMessages[0].content).toMatch(/describe the pattern briefly instead of listing every item/i);
+
+    vi.mocked(chatComplete).mockClear();
+    const { summarizePageSection } = await import('../src/agent/qa');
+    await summarizePageSection(
+      { level: 2, text: 'Honours', xpath: 'div/h2' },
+      [{ tag: 'p', text: 'Some section content.', xpath: 'p/1', parentHeading: { text: 'Honours', level: 2, xpath: 'div/h2' } }],
+    );
+    const sectionMessages = vi.mocked(chatComplete).mock.calls[0][0];
+    expect(sectionMessages[0].content).toMatch(/describe the pattern briefly instead of listing every item/i);
   });
 });

@@ -34,12 +34,16 @@ const MAX_TOKENS_BY_PURPOSE = {
 export async function chatComplete(
   messages: Array<{ role: string; content: string }>,
   purpose: 'action' | 'qa' = 'qa',
+  options?: { maxTokens?: number },
 ): Promise<string> {
   if (!isReady || !engine) throw new Error('Engine not initialized');
 
   const response = await engine.chat.completions.create({
     messages: messages as ChatCompletionMessageParam[],
-    max_tokens: MAX_TOKENS_BY_PURPOSE[purpose],
+    // An explicit maxTokens (e.g. from a user-requested length constraint like
+    // "in 10 words") overrides the purpose-based default — the default budget
+    // is a ceiling for normal answers, not a floor for short ones.
+    max_tokens: options?.maxTokens ?? MAX_TOKENS_BY_PURPOSE[purpose],
     temperature: 0.1,
     repetition_penalty: 1.05,
   });

@@ -26,13 +26,25 @@ export type CommandSource = 'voice' | 'text';
 // Returns the command portion after a valid wake phrase, or null if the
 // utterance doesn't start with one — matching is strict (the wake phrase +
 // command must be the WHOLE utterance, not a prefix of a longer sentence),
-// with allowances only for an optional comma/pause after the wake phrase and
-// an optional trailing "please".
+// with allowances only for pause punctuation after the wake phrase and an
+// optional trailing "please".
+//
+// The separator between wake phrase and command tolerates ANY mix of
+// whitespace and terminal punctuation (., !, ?, or repeats like "..."), not
+// just a single comma — Chrome's Web Speech API auto-inserts punctuation
+// based on speech cadence, and a natural pause after "Screen Agent" before a
+// less-rehearsed single word like "repeat" commonly produces a transcript
+// like "Screen Agent. Repeat." A comma-only separator silently dropped these
+// as unmatched, so "Screen Agent repeat" worked but "Screen Agent. Repeat."
+// fell through to the LLM as a garbled page task. Loosening only the
+// separator (not the command-set matching itself, which stays exact) can't
+// introduce false positives: a real task like "Screen agent, can you scroll
+// down" still isn't in any command Set below, so it still flows through.
 function stripWakePhrase(utterance: string, source: CommandSource): string | null {
   const normalized = utterance.trim().toLowerCase().replace(/[.,!?]+$/, '');
   const prefixes = source === 'voice' ? ['screen agent'] : ['screen agent', 'sa'];
   for (const prefix of prefixes) {
-    const pattern = new RegExp(`^${prefix}[,]?\\s+(.+?)(?:\\s+please)?$`, 'i');
+    const pattern = new RegExp(`^${prefix}[\\s.,!?]+(.+?)(?:\\s+please)?$`, 'i');
     const match = normalized.match(pattern);
     if (match) return match[1].trim();
   }
@@ -69,6 +81,19 @@ const REPEAT = new Set(['repeat', 'say that again', 'repeat that']);
 function say(text: string, srMode: boolean): void {
   writePolite(text);
   if (!srMode) tts.speak(text);
+}
+
+// Rate-change confirmation only: if speech was already in progress at the
+// moment the command fired, voicing the confirmation via tts.speak() would
+// interrupt it (speak() always stops-then-speaks) — so announce via
+// writePolite() only, same as any other silent-but-heard status change. If
+// nothing was playing, there's nothing to interrupt, so behave like say().
+function announceRateChange(text: string, srMode: boolean, wasSpeaking: boolean): void {
+  if (wasSpeaking) {
+    writePolite(text);
+  } else {
+    say(text, srMode);
+  }
 }
 
 function clampRate(rate: number): number {
@@ -120,16 +145,18 @@ export function tryVoiceCommand(rawUtterance: string, source: CommandSource): bo
   }
 
   if (SLOWER.has(phrase) || FASTER.has(phrase)) {
+    const wasSpeaking = tts.isSpeaking();
     const delta = SLOWER.has(phrase) ? -RATE_STEP : RATE_STEP;
     const next = clampRate(useStore.getState().ttsRate + delta);
     useStore.getState().setTTSRate(next);
-    say(`Speed ${next.toFixed(1)}`, srMode);
+    announceRateChange(`Speed ${next.toFixed(1)}`, srMode, wasSpeaking);
     return true;
   }
 
   if (NORMAL_SPEED.has(phrase)) {
+    const wasSpeaking = tts.isSpeaking();
     useStore.getState().setTTSRate(1.0);
-    say('Normal speed.', srMode);
+    announceRateChange('Normal speed.', srMode, wasSpeaking);
     return true;
   }
 

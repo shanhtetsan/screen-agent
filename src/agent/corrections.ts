@@ -56,6 +56,24 @@ export function findFillableCandidate(elements: SerializedElement[]): number | n
   return null;
 }
 
+export interface FillableField {
+  index: number;
+  label: string;
+  isPassword: boolean;
+}
+
+/**
+ * Returns every fillable field on the page as {index, label, isPassword}.
+ * Used by loop.ts to offer guided form filling after repeated fill failures —
+ * built on the same isFillableByMetadata check as findFillableCandidate so the
+ * two never disagree about what counts as a fillable field.
+ */
+export function getFillableFields(elements: SerializedElement[]): FillableField[] {
+  return elements
+    .filter(isFillableByMetadata)
+    .map((el) => ({ index: el.index, label: el.text, isPassword: el.type === 'password' }));
+}
+
 /**
  * Returns true when the model has emitted the exact same failed action again,
  * indicating it is looping without new information. Only fires when:

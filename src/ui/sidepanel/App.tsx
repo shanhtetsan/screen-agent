@@ -19,6 +19,7 @@ import { useModelProgressAnnouncer } from './hooks/useModelProgressAnnouncer';
 import { useMicPermissionAnnouncer } from './hooks/useMicPermissionAnnouncer';
 import { writePolite } from './hooks/useAnnounce';
 import { loadOnboardingComplete, clearOnboardingComplete } from './onboarding';
+import { logEntry } from './researchLog';
 
 const SCREEN_TITLES: Record<MainScreen, string> = {
   chat: 'Screen Agent',
@@ -44,6 +45,16 @@ export default function App(): React.ReactElement {
   useEffect(() => {
     loadOnboardingComplete().then(setOnboardingDone);
   }, []);
+
+  // Research session logging (opt-in, see researchLog.ts) — mark the start of
+  // a session once the user reaches the main app, whether onboarding just
+  // finished or was already complete. No-ops entirely when logging is off.
+  const sessionLoggedRef = useRef(false);
+  useEffect(() => {
+    if (onboardingDone !== true || sessionLoggedRef.current) return;
+    sessionLoggedRef.current = true;
+    void logEntry({ type: 'session_start' });
+  }, [onboardingDone]);
 
   // Model download/ready announcements — must keep firing no matter which
   // screen is showing, so this is called unconditionally here rather than

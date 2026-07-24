@@ -36,6 +36,7 @@ import {
   saveQuickAction,
   deleteQuickAction,
   touchQuickAction,
+  clearAllQuickActions,
 } from '../src/ui/sidepanel/quickActions';
 
 beforeEach(() => {
@@ -135,5 +136,23 @@ describe('touchQuickAction', () => {
     await saveQuickAction('example.com', 'a');
     await touchQuickAction('does-not-exist');
     expect(await getQuickActions('example.com')).toHaveLength(1);
+  });
+});
+
+describe('clearAllQuickActions', () => {
+  it('removes every saved action across every domain', async () => {
+    await saveQuickAction('example.com', 'a');
+    await saveQuickAction('other.com', 'b');
+
+    await clearAllQuickActions();
+
+    expect(await getQuickActions('example.com')).toEqual([]);
+    expect(await getQuickActions('other.com')).toEqual([]);
+    expect(await listAllQuickActions()).toEqual([]);
+  });
+
+  it('is a no-op when nothing is saved', async () => {
+    await clearAllQuickActions();
+    expect(await listAllQuickActions()).toEqual([]);
   });
 });

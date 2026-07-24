@@ -97,12 +97,17 @@ export default function Onboarding({ onComplete }: { onComplete: () => void }): 
     switch (screen) {
       case 1:
         say(
-          'Welcome to Screen Agent. Your AI assistant runs locally on this device. ' +
-          'Nothing you say or type ever leaves your browser.',
+          'Welcome to Screen Agent. Typed input and how Screen Agent decides what to do ' +
+          'stay on your device. Voice input is transcribed using your browser\'s built-in ' +
+          'speech service, which sends audio off-device for that step only.',
         );
         break;
       case 2:
-        say('Enable microphone. Screen Agent uses voice input to understand your requests.');
+        say(
+          'Enable microphone. When you speak, audio is sent to your browser\'s built-in ' +
+          'speech service to be transcribed. Everything after that — deciding what to do ' +
+          '— stays on your device.',
+        );
         break;
       case 3:
         say('Screen reader companion mode. Are you using a screen reader such as NVDA, JAWS, VoiceOver, or TalkBack?');
@@ -152,11 +157,10 @@ export default function Onboarding({ onComplete }: { onComplete: () => void }): 
           <Logo size={52} />
           <h1 className="text-lg font-semibold">Welcome to Screen Agent</h1>
           <p className="text-sm text-gray-300 leading-snug">
-            Your AI assistant that runs locally, right on this device. No cloud servers —
-            your data never leaves your browser.
-          </p>
-          <p className="text-xs text-green-400" role="status">
-            ✓ Private by default
+            Typed input and how Screen Agent decides what to do stay on your device — no
+            cloud server is involved in that. Voice input is transcribed using your
+            browser's built-in speech service, which sends audio off-device for that step
+            only.
           </p>
           <button
             ref={firstBtnRef}
@@ -175,8 +179,9 @@ export default function Onboarding({ onComplete }: { onComplete: () => void }): 
         <ScreenShell screen={2}>
           <h1 className="text-lg font-semibold">Enable Microphone</h1>
           <p className="text-sm text-gray-300 leading-snug">
-            Screen Agent uses voice input to understand your requests. You can always type
-            instead.
+            When you speak, audio is sent to your browser's built-in speech service to be
+            transcribed. Everything after that — deciding what to do — stays on your
+            device. You can always type instead.
           </p>
           <button
             ref={firstBtnRef}

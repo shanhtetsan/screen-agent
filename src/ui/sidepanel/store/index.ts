@@ -3,11 +3,44 @@ import * as tts from '../tts';
 
 export interface ChatMessage {
   id: string;
-  role: 'user' | 'assistant' | 'save-prompt';
+  role: 'user' | 'assistant' | 'save-prompt' | 'guided-form-offer' | 'submit-confirm';
   text: string;
   // Only set when role === 'save-prompt' — carries what Chat.tsx needs to
   // render the Save/No thanks card and call quickActions.saveQuickAction().
   savePrompt?: { domain: string; phrase: string };
+  // Only set when role === 'guided-form-offer' — the fields to walk through if
+  // the user accepts, and the flat failure message to fall back to if declined.
+  guidedFormOffer?: { fields: FormSessionField[]; fallbackMessage: string };
+  // Only set when role === 'submit-confirm' — the best-effort submit-button
+  // guess Chat.tsx offers for Yes/No confirmation before it is ever clicked.
+  submitConfirm?: { candidateLabel: string };
+  // Only set on an 'assistant' message when answerQuestion (qa.ts) grounded
+  // its answer to exactly one retrieved segment — see qa.ts's AnswerResult
+  // comment for exactly when this does and doesn't happen. Not present at
+  // all otherwise. Consumed by readSourceCommand.ts's "read the source"
+  // follow-up. This identifies which single segment was retrieved and handed
+  // to the model as context for the answer — not a verified, generation-time
+  // citation.
+  source?: { headingText: string; segmentText: string };
+}
+
+// ── Guided form filling ──────────────────────────────────────────────────────
+
+export interface FormSessionField {
+  index: number;
+  label: string;
+  isPassword: boolean;
+}
+
+export interface FormSession {
+  fields: FormSessionField[];
+  // Index into `fields` for the field currently being collected. Once this
+  // reaches fields.length, the session has moved into submit-confirmation.
+  currentFieldIndex: number;
+  // Best-effort submit-button guess found after the last field was filled.
+  // undefined = not yet searched for one; null = searched and found none
+  // (awaiting the user to name a target instead).
+  submitCandidate?: { index: number; label: string } | null;
 }
 
 export type LoopStatusStore = 'idle' | 'observing' | 'thinking' | 'acting' | 'done';
@@ -41,10 +74,18 @@ interface StoreState {
   traceSteps: TraceStep[];
   currentPhase: string;   // 'Reading page…' | 'Thinking…' | 'Acting…' | ''
 
+  // Guided form filling — non-null while a field-by-field session is active.
+  // While set, useLoop.ts routes the user's next utterance as field input
+  // rather than as a new task (see guidedForm.ts).
+  formSession: FormSession | null;
+
   addMessage: (msg: Omit<ChatMessage, 'id'>) => void;
   setMessages: (messages: ChatMessage[]) => void;
   addSavePrompt: (domain: string, phrase: string) => void;
   resolveSavePrompt: (id: string, outcome: 'saved' | 'dismissed') => void;
+  setFormSession: (session: FormSession | null) => void;
+  resolveGuidedFormOffer: (id: string, outcome: 'accepted' | 'declined') => void;
+  resolveSubmitConfirm: (id: string, outcome: 'yes' | 'no') => void;
   updateLoopStatus: (status: LoopStatusStore) => void;
   setModelStatus: (status: ModelStatusStore) => void;
   setModelProgress: (progress: number) => void;
@@ -69,6 +110,7 @@ export const useStore = create<StoreState>((set, get) => ({
   isListening: false,
   traceSteps: [],
   currentPhase: '',
+  formSession: null,
 
   addMessage: (msg) =>
     set((state) => ({
@@ -100,6 +142,48 @@ export const useStore = create<StoreState>((set, get) => ({
                 ? { id: m.id, role: 'assistant' as const, text: 'Saved as a quick action.' }
                 : m,
             ),
+    })),
+
+  setFormSession: (formSession) => set({ formSession }),
+
+  // Declined: the offer card becomes the flat failure message it would have
+  // shown had guided filling never been suggested. Accepted: the card is
+  // removed outright — the caller immediately adds a new assistant message
+  // prompting for the first field, so nothing needs to persist here.
+  resolveGuidedFormOffer: (id, outcome) =>
+    set((state) => ({
+      messages:
+        outcome === 'declined'
+          ? state.messages.map((m) =>
+              m.id === id
+                ? {
+                    id: m.id,
+                    role: 'assistant' as const,
+                    text: m.guidedFormOffer?.fallbackMessage ?? "I couldn't complete that.",
+                  }
+                : m,
+            )
+          : state.messages.filter((m) => m.id !== id),
+    })),
+
+  // 'no' is the simplified v1: cancels the whole session (see guidedForm.ts).
+  // 'yes' removes the card — the caller announces the actual click result
+  // as a separate assistant message via the normal result path.
+  resolveSubmitConfirm: (id, outcome) =>
+    set((state) => ({
+      formSession: outcome === 'no' ? null : state.formSession,
+      messages:
+        outcome === 'no'
+          ? state.messages.map((m) =>
+              m.id === id
+                ? {
+                    id: m.id,
+                    role: 'assistant' as const,
+                    text: 'Cancelled. You can restart guided filling if you want to make changes.',
+                  }
+                : m,
+            )
+          : state.messages.filter((m) => m.id !== id),
     })),
 
   updateLoopStatus: (loopStatus) => set({ loopStatus }),

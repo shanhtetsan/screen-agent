@@ -20,8 +20,12 @@ export default function About(): React.ReactElement {
       <div className="flex flex-col gap-2">
         <h2 className="text-base font-medium text-gray-100">Privacy</h2>
         <p className="text-sm text-gray-400 leading-snug">
-          Screen Agent runs entirely on-device using a local language model. Nothing you say,
-          type, or that appears on your screen is ever sent to a cloud server.
+          Typed input, what appears on your screen, and how Screen Agent decides what to do
+          are all processed on-device using a local language model — none of that is ever
+          sent to a cloud server. Voice input is the one exception: it's transcribed using
+          your browser's built-in speech recognition service, which sends the audio
+          off-device for that transcription step only. Once transcribed, the resulting text
+          is handled on-device the same as if you had typed it.
         </p>
       </div>
 

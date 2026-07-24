@@ -143,13 +143,20 @@ describe('multi-step click — loop does NOT terminate on first successful click
       () => pageData(URL_B, 'Settings', []),
     ]);
 
+    const traceSteps: Array<{ label: string; status: string; speakAloud?: boolean }> = [];
     const result = await runLoop('open settings', {
       onStep: (step) => steps.push(step),
+      onTraceStep: (step) => traceSteps.push(step),
     });
 
     expect(result.success).toBe(true);
     // onStep should have been called for both clicks
     expect(steps).toEqual([0, 1]);
+    // Ordinary in-progress trace steps (clicks) have no following spoken
+    // result of their own — speakAloud must stay unset (default true) so
+    // useLoop.ts still speaks them, unlike the answer_question/
+    // navigate_to_section terminal cases.
+    expect(traceSteps.every((s) => s.speakAloud === undefined)).toBe(true);
   });
 });
 
@@ -314,9 +321,18 @@ describe('navigate_to_section still works for in-page heading jumps', () => {
       },
     ]);
 
-    const result = await runLoop('go to the history section');
+    const traceSteps: Array<{ label: string; status: string; speakAloud?: boolean }> = [];
+    const result = await runLoop('go to the history section', {
+      onTraceStep: (step) => traceSteps.push(step),
+    });
     expect(result.success).toBe(true);
     expect(result.message).toMatch(/History/);
+    // speakAloud: false — result.message is spoken by useLoop.ts right after this
+    // trace step; speaking the label too would get cut off by that call (the
+    // "Found answer" double-speak race, same fix as answer_question below).
+    expect(traceSteps).toEqual([
+      expect.objectContaining({ speakAloud: false }),
+    ]);
   });
 
   it('returns honest not-found when heading does not exist', async () => {
@@ -363,9 +379,18 @@ describe('answer_question terminates immediately', () => {
       }),
     ]);
 
-    const result = await runLoop('what is this page about');
+    const traceSteps: Array<{ label: string; status: string; speakAloud?: boolean }> = [];
+    const result = await runLoop('what is this page about', {
+      onTraceStep: (step) => traceSteps.push(step),
+    });
     expect(result.success).toBe(true);
     expect(result.message).toContain('widgets');
+    // speakAloud: false — the answer itself is spoken by useLoop.ts right after
+    // this trace step fires; without this, "Found answer" gets stop()'d
+    // mid-word by that very next tts.speak() call (confirmed live).
+    expect(traceSteps).toEqual([
+      { label: 'Found answer', status: 'done', speakAloud: false },
+    ]);
     // Only one EXTRACT_PAGE call — QA doesn't re-observe
     const extractCalls = mockTabsSendMessage.mock.calls.filter(
       ([, msg]) => msg.type === MessageType.EXTRACT_PAGE
@@ -595,6 +620,49 @@ describe('channel-closed error on EXECUTE click is treated as navigation success
   });
 });
 
+describe('channel-closed error on EXECUTE search is treated as navigation success', () => {
+  it('returns success with "Searched for X" when search navigation closes the message channel', async () => {
+    // Mirrors the click channel-close test above: search's requestSubmit()/
+    // Enter-key path navigates a page (e.g. Amazon) just like a click does,
+    // and Chrome can close the message channel before the content script's
+    // response arrives. This must be treated as a genuine success, not the
+    // "That didn't work" false negative reported live on Amazon.
+    vi.mocked(chatComplete).mockResolvedValueOnce(
+      '{"tool":"search","params":{"index":0,"query":"france 2026 world cup jersey"}}'
+    );
+
+    mockTabsQuery.mockImplementation((_: unknown, cb: (tabs: unknown[]) => void) => {
+      cb([{ id: MOCK_TAB_ID }]);
+    });
+
+    let callIdx = 0;
+    mockTabsSendMessage.mockImplementation(
+      (_tabId: number, msg: Record<string, unknown>, callback: (r: unknown) => void) => {
+        callIdx++;
+        if (callIdx === 1) {
+          callback({ ok: true });                                        // PING
+        } else if (callIdx === 2) {
+          callback(pageData('https://amazon.com/', 'Amazon', [
+            { index: 0, tag: 'input', text: 'Search', role: null, type: 'search' },
+          ]));                                                           // EXTRACT step 0
+        } else if (callIdx === 3 && msg.type === MessageType.EXECUTE_ACTION) {
+          // Search submitted and navigated the page — channel closes before
+          // the content script can respond, same race as a navigating click.
+          const runtimeMock = chrome.runtime as { lastError: { message: string } | null };
+          runtimeMock.lastError = { message: 'The message port closed before a response was received.' };
+          callback(undefined);
+          runtimeMock.lastError = null;
+        }
+      }
+    );
+
+    const result = await runLoop('search for france 2026 world cup jersey');
+    expect(result.success).toBe(true);
+    expect(result.message).toMatch(/searched/i);
+    expect(result.message).toMatch(/france 2026 world cup jersey/i);
+  });
+});
+
 // ── 11. Channel-closed on EXTRACT_PAGE = navigation success ──────────────────
 
 describe('channel-closed error on EXTRACT_PAGE is treated as navigation success', () => {
@@ -695,5 +763,118 @@ describe('cancellation via requestLoopCancel', () => {
     expect(normalResult.cancelled).toBeUndefined();
     expect(normalResult.success).toBe(true);
     expect(normalResult.message).toBe('Done.');
+  });
+});
+
+// ── 13. Guided-form suggestion on two consecutive fill failures (Part 2a) ────
+
+describe('two consecutive fill failures suggest guided form filling', () => {
+  it('populates suggestGuidedForm when 2+ fillable fields exist on the page', async () => {
+    vi.mocked(chatComplete)
+      .mockResolvedValueOnce('{"tool":"input_text","params":{"index":1,"text":"a@b.com"}}')
+      .mockResolvedValueOnce('{"tool":"search","params":{"index":2,"query":"x"}}');
+
+    const elements = [
+      { index: 1, tag: 'input', text: 'Email', role: null, type: 'text' },
+      { index: 2, tag: 'input', text: 'Password', role: null, type: 'password' },
+      { index: 3, tag: 'button', text: 'Sign up', role: null, type: null },
+    ];
+
+    setupMocks([
+      () => ({ ok: true }),
+      () => pageData('https://site.com/signup', 'Sign up', elements),
+      () => ({ success: false, message: 'Field is disabled' }),
+      () => pageData('https://site.com/signup', 'Sign up', elements),
+      () => ({ success: false, message: 'Field is disabled' }),
+    ]);
+
+    const result = await runLoop('sign up for the newsletter');
+
+    expect(result.success).toBe(false);
+    expect(result.suggestGuidedForm).toBeDefined();
+    expect(result.suggestGuidedForm?.fields).toEqual([
+      { index: 1, label: 'Email', isPassword: false },
+      { index: 2, label: 'Password', isPassword: true },
+    ]);
+    // The flat failure message is still populated (used as the fallback if the
+    // user declines the guided-form offer).
+    expect(result.message).toMatch(/couldn't complete/i);
+  });
+
+  it('regression: does NOT suggest guided form with fewer than 2 fillable fields', async () => {
+    vi.mocked(chatComplete)
+      .mockResolvedValueOnce('{"tool":"input_text","params":{"index":1,"text":"a@b.com"}}')
+      .mockResolvedValueOnce('{"tool":"search","params":{"index":1,"query":"x"}}');
+
+    const elements = [
+      { index: 1, tag: 'input', text: 'Email', role: null, type: 'text' },
+      { index: 2, tag: 'button', text: 'Sign up', role: null, type: null },
+    ];
+
+    setupMocks([
+      () => ({ ok: true }),
+      () => pageData('https://site.com/signup', 'Sign up', elements),
+      () => ({ success: false, message: 'Field is disabled' }),
+      () => pageData('https://site.com/signup', 'Sign up', elements),
+      () => ({ success: false, message: 'Field is disabled' }),
+    ]);
+
+    const result = await runLoop('sign up for the newsletter');
+
+    expect(result.success).toBe(false);
+    expect(result.suggestGuidedForm).toBeUndefined();
+    expect(result.message).toMatch(/couldn't complete/i);
+  });
+
+  it('regression: does NOT suggest guided form for two consecutive click_element failures, even with 2+ fillable fields present', async () => {
+    vi.mocked(chatComplete)
+      .mockResolvedValueOnce('{"tool":"click_element","params":{"index":5}}')
+      .mockResolvedValueOnce('{"tool":"click_element","params":{"index":6}}');
+
+    const elements = [
+      { index: 1, tag: 'input', text: 'Email', role: null, type: 'text' },
+      { index: 2, tag: 'input', text: 'Password', role: null, type: 'password' },
+      { index: 5, tag: 'button', text: 'Help', role: null, type: null },
+      { index: 6, tag: 'button', text: 'Settings', role: null, type: null },
+    ];
+
+    setupMocks([
+      () => ({ ok: true }),
+      () => pageData('https://site.com/', 'Page', elements),
+      () => ({ success: false, message: 'Element is disabled' }),
+      () => pageData('https://site.com/', 'Page', elements),
+      () => ({ success: false, message: 'Element is disabled' }),
+    ]);
+
+    const result = await runLoop('click something');
+
+    expect(result.success).toBe(false);
+    expect(result.suggestGuidedForm).toBeUndefined();
+    expect(result.message).toMatch(/couldn't complete/i);
+  });
+
+  it('regression: does NOT suggest guided form when only one of the two failures was a fill attempt', async () => {
+    vi.mocked(chatComplete)
+      .mockResolvedValueOnce('{"tool":"input_text","params":{"index":1,"text":"a@b.com"}}')
+      .mockResolvedValueOnce('{"tool":"click_element","params":{"index":5}}');
+
+    const elements = [
+      { index: 1, tag: 'input', text: 'Email', role: null, type: 'text' },
+      { index: 2, tag: 'input', text: 'Password', role: null, type: 'password' },
+      { index: 5, tag: 'button', text: 'Help', role: null, type: null },
+    ];
+
+    setupMocks([
+      () => ({ ok: true }),
+      () => pageData('https://site.com/', 'Page', elements),
+      () => ({ success: false, message: 'Field is disabled' }),
+      () => pageData('https://site.com/', 'Page', elements),
+      () => ({ success: false, message: 'Element is disabled' }),
+    ]);
+
+    const result = await runLoop('fill and click');
+
+    expect(result.success).toBe(false);
+    expect(result.suggestGuidedForm).toBeUndefined();
   });
 });

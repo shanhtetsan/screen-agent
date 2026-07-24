@@ -6,7 +6,7 @@
  */
 
 import { describe, it, expect } from 'vitest';
-import { isFillableByMetadata, findFillableCandidate, isIdenticalRepeat, isUnproductiveRepeat } from '../src/agent/corrections';
+import { isFillableByMetadata, findFillableCandidate, getFillableFields, isIdenticalRepeat, isUnproductiveRepeat } from '../src/agent/corrections';
 import type { AgentStep } from '../src/shared/types';
 import type { AgentAction } from '../src/agent/tools';
 
@@ -141,6 +141,27 @@ describe('findFillableCandidate — CHANGE 3 auto-correct logic', () => {
 
   it('returns empty list gracefully — null', () => {
     expect(findFillableCandidate([])).toBeNull();
+  });
+});
+
+// ── getFillableFields ──────────────────────────────────────────────────────────
+
+describe('getFillableFields — guided-form field extraction', () => {
+  it('returns index/label/isPassword for each fillable field, in page order', () => {
+    const elements = [
+      el(1, 'input', 'Email', 'text'),
+      el(2, 'input', 'Password', 'password'),
+      el(3, 'button', 'Sign up'),
+    ];
+    expect(getFillableFields(elements)).toEqual([
+      { index: 1, label: 'Email', isPassword: false },
+      { index: 2, label: 'Password', isPassword: true },
+    ]);
+  });
+
+  it('returns an empty array when there are no fillable fields', () => {
+    const elements = [el(0, 'button', 'Submit'), el(1, 'a', 'Home')];
+    expect(getFillableFields(elements)).toEqual([]);
   });
 });
 
