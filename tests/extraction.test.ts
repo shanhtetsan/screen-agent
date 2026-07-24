@@ -44,7 +44,7 @@ vi.mock('../src/content/extraction/domTree', async importOriginal => {
   };
 });
 
-import { extractHeadings, _clearHeadingCache } from '../src/content/extraction/headings';
+import { extractHeadings, findNearestHeadingText, _clearHeadingCache } from '../src/content/extraction/headings';
 import { extractSegments, _clearSegmentCache } from '../src/content/extraction/segments';
 import { getContentRoot, isInsideChrome } from '../src/content/extraction/domTree';
 import {
@@ -138,6 +138,42 @@ describe('Wikipedia fixture — extractHeadings', () => {
     const h3 = headings.find(h => h.text === 'Current squad');
     expect(h2?.level).toBe(2);
     expect(h3?.level).toBe(3);
+  });
+});
+
+describe('Wikipedia fixture — findNearestHeadingText ("where am I" support)', () => {
+  beforeEach(() => {
+    document.body.innerHTML = loadFixture('wikipedia-article.html');
+    _clearHeadingCache();
+  });
+
+  it('falls back to the first heading when nothing has scrolled past yet', () => {
+    // jsdom's default getBoundingClientRect returns all-zero rects — every
+    // heading reports top=0 (<= the scrollspy offset), so the "top >
+    // nearestTop" tie-break keeps the first heading encountered.
+    const headings = extractHeadings();
+    expect(findNearestHeadingText()).toBe(headings[0].text);
+  });
+
+  it('picks the heading whose top has scrolled just above the viewport, not one still below it', () => {
+    const allHeadings = Array.from(document.querySelectorAll('h1,h2,h3,h4,h5,h6'));
+    const history = allHeadings.find(el => el.textContent?.includes('History')) as HTMLElement;
+    expect(history).toBeTruthy();
+
+    for (const el of allHeadings) {
+      vi.spyOn(el, 'getBoundingClientRect').mockReturnValue({ top: 500 } as DOMRect);
+    }
+    // "History" has scrolled just above the viewport top; everything else is
+    // still below it (top: 500) and so not yet a candidate.
+    vi.spyOn(history, 'getBoundingClientRect').mockReturnValue({ top: 20 } as DOMRect);
+
+    expect(findNearestHeadingText()).toBe('History');
+  });
+
+  it('returns null when the page has no headings at all', () => {
+    document.body.innerHTML = '<div class="mw-parser-output"><p>No headings here.</p></div>';
+    _clearHeadingCache();
+    expect(findNearestHeadingText()).toBeNull();
   });
 });
 

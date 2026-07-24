@@ -35,7 +35,7 @@ vi.mock('../src/agent/loop', () => ({
 }));
 
 // Import AFTER stubbing chrome / mocking loop
-import { tryVoiceCommand } from '../src/ui/sidepanel/voiceCommands';
+import { tryVoiceCommand, hasWakePhrase } from '../src/ui/sidepanel/voiceCommands';
 import { useStore } from '../src/ui/sidepanel/store';
 import * as tts from '../src/ui/sidepanel/tts';
 
@@ -107,6 +107,34 @@ describe('wake-phrase gating', () => {
   it('"SA" alone, or "SA" not followed by a known command, falls through', () => {
     expect(tryVoiceCommand('SA', 'text')).toBe(false);
     expect(tryVoiceCommand('SA please help me fill out this form', 'text')).toBe(false);
+  });
+});
+
+// ── hasWakePhrase — the permissive predicate Input.tsx uses to decide what's
+// allowed through while the loop is busy (see Input.tsx / interruptDuringBusyLoop
+// test). It only checks for a wake phrase, not a recognized command — the
+// unrecognized-but-prefixed case is deliberately let through here because
+// tryVoiceCommand/useLoop's busy-guard still catch it downstream. ─────────────
+
+describe('hasWakePhrase', () => {
+  it('true for a real self-control command with the wake phrase', () => {
+    expect(hasWakePhrase('Screen Agent stop', 'voice')).toBe(true);
+    expect(hasWakePhrase('SA stop', 'text')).toBe(true);
+  });
+
+  it('true even for a wake-phrase-prefixed utterance that is not a known command', () => {
+    // tryVoiceCommand would return false for this (not an exact command
+    // match) — hasWakePhrase only checks for the wake phrase itself.
+    expect(hasWakePhrase('Screen Agent, scroll down', 'voice')).toBe(true);
+  });
+
+  it('false with no wake phrase at all', () => {
+    expect(hasWakePhrase('stop', 'voice')).toBe(false);
+    expect(hasWakePhrase('search for wireless headphones', 'text')).toBe(false);
+  });
+
+  it('"SA" prefix is false from voice (text-only shorthand)', () => {
+    expect(hasWakePhrase('SA stop', 'voice')).toBe(false);
   });
 });
 

@@ -6,6 +6,7 @@ export const MessageType = {
   SCROLL_TO_ELEMENT: 'SCROLL_TO_ELEMENT',
   PAGE_NAVIGATED: 'PAGE_NAVIGATED',
   TAB_SWITCHED: 'TAB_SWITCHED',
+  WHERE_AM_I: 'WHERE_AM_I',
 } as const;
 
 export type MessageTypeName = (typeof MessageType)[keyof typeof MessageType];
@@ -51,6 +52,18 @@ export interface TabSwitchedMessage {
   tabId: number;
 }
 
+export interface WhereAmIMessage {
+  type: typeof MessageType.WHERE_AM_I;
+}
+
+// Response shape for WhereAmIMessage — deterministic, no-LLM orientation data.
+export interface WhereAmIResult {
+  url: string;
+  title: string;
+  nearestHeading: string | null;
+  sectionCount: number;
+}
+
 export type ChromeMessage =
   | PingMessage
   | ExtractPageMessage
@@ -58,4 +71,5 @@ export type ChromeMessage =
   | GetStateMessage
   | ScrollToElementMessage
   | PageNavigatedMessage
-  | TabSwitchedMessage;
+  | TabSwitchedMessage
+  | WhereAmIMessage;

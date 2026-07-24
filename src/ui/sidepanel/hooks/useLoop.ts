@@ -7,6 +7,7 @@ import { getDomain, getQuickActions } from '../quickActions';
 import { tryVoiceCommand, type CommandSource } from '../voiceCommands';
 import { isGoBackCommand, runGoBackCommand } from '../goBackCommand';
 import { isReadSourceCommand, runReadSourceCommand } from '../readSourceCommand';
+import { isWhereAmICommand, runWhereAmICommand } from '../whereAmICommand';
 import { handleFormSessionUtterance, offerGuidedForm } from '../guidedForm';
 import { logEntry } from '../researchLog';
 import type { LoopStatus } from '../../../agent/loop';
@@ -44,6 +45,15 @@ export function useLoop() {
       // recent answer wasn't grounded to one.
       if (isReadSourceCommand(utterance)) {
         runReadSourceCommand();
+        return;
+      }
+
+      // "where am I" — same bare/no-wake-phrase, no-LLM treatment as "go back"
+      // and "read the source" above. Answers from page title, nearest heading,
+      // last action, and section count — works mid-task for the same reason
+      // "go back" does: it's checked before the busy-guard below.
+      if (isWhereAmICommand(utterance)) {
+        await runWhereAmICommand();
         return;
       }
 

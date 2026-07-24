@@ -57,6 +57,20 @@ function normalize(raw: string): string {
   return raw.replace(/^please\s+/, '').trim();
 }
 
+// Pure predicate — true if `utterance` is prefixed with a valid wake phrase
+// for this source, regardless of whether what follows is a recognized
+// command. Input.tsx uses this to decide what the UI lets through while the
+// loop is busy (see its isBusy handling); it is deliberately permissive
+// (wake phrase only, not full command matching) because tryVoiceCommand below
+// still does the authoritative match once submit() is actually called, and
+// useLoop.ts's own busy-guard still blocks anything that isn't a recognized
+// command — so a wake-phrase-prefixed ordinary task (e.g. "Screen Agent,
+// scroll down") is let through here but still correctly falls through to
+// that busy-guard and never queues a second task.
+export function hasWakePhrase(utterance: string, source: CommandSource): boolean {
+  return stripWakePhrase(utterance, source) !== null;
+}
+
 const STOP = new Set(['stop', 'stop speaking']);
 const QUIET = new Set(['quiet', 'stop talking', 'mute']);
 const PAUSE = new Set(['pause']);

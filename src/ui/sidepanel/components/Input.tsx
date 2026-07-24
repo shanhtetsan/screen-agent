@@ -5,6 +5,7 @@ import { useVoice } from '../hooks/useVoice';
 import { useMicPermission } from '../hooks/useMicPermission';
 import { writePolite } from '../hooks/useAnnounce';
 import * as tts from '../tts';
+import { hasWakePhrase } from '../voiceCommands';
 
 // ── Mic SVG icons (Tabler outline style, 24×24 viewBox) ───────────────────────
 
@@ -70,18 +71,36 @@ export default function Input(): React.ReactElement {
   const textRef = useRef<HTMLInputElement>(null);
 
   const isBusy = loopStatus === 'observing' || loopStatus === 'thinking' || loopStatus === 'acting';
-  const isDisabled = modelStatus !== 'ready' || isBusy;
+  // Model still loading/erroring is a hard gate — nothing can run yet, wake
+  // phrase or not. isBusy (a task actively running) is deliberately NOT a
+  // hard gate: the text field and mic must stay usable during isBusy
+  // specifically so a wake-phrase interrupt like "Screen Agent stop" can
+  // reach submit() at all — requestLoopCancel/tryVoiceCommand are otherwise
+  // unreachable if every input surface locks down while busy. Only an
+  // ordinary (non-wake-phrase) utterance stays blocked during isBusy, via
+  // hasWakePhrase checks below, so a second unrelated task can't queue up
+  // mid-run.
+  const isModelBlocking = modelStatus !== 'ready';
 
   // Mic permission state: 'denied' shows mic-off icon and blocks the button.
   const micDenied = micPerm === 'denied';
 
   // Submit voice transcript when it arrives; guard against re-firing same transcript.
   useEffect(() => {
-    if (transcript && transcript !== submittedTranscript.current && !isDisabled) {
+    if (!transcript || transcript === submittedTranscript.current) return;
+    if (isModelBlocking) return; // nothing can run yet regardless of phrasing
+    if (isBusy && !hasWakePhrase(transcript, 'voice')) {
+      // Busy and not a self-control command — mark it consumed and drop it
+      // now, rather than merely skipping it, so it can't get silently
+      // auto-submitted later once isBusy flips back to false (this effect
+      // re-runs on every isBusy change; an un-consumed transcript would
+      // otherwise fire late as an unrequested second task).
       submittedTranscript.current = transcript;
-      void submit(transcript, 'voice');
+      return;
     }
-  }, [transcript, isDisabled, submit]);
+    submittedTranscript.current = transcript;
+    void submit(transcript, 'voice');
+  }, [transcript, isBusy, isModelBlocking, submit]);
 
   // Announce voice recognition state changes so BLV users know when the mic is live.
   const srMode = useStore((s) => s.srMode);
@@ -116,7 +135,11 @@ export default function Input(): React.ReactElement {
 
   function handleSend() {
     const trimmed = text.trim();
-    if (!trimmed || isDisabled) return;
+    if (!trimmed || isModelBlocking) return;
+    // Busy and not a self-control command — block it here so a second task
+    // can't queue up mid-run; a wake-phrase command still flows through to
+    // submit(), which routes it via tryVoiceCommand before its own busy-guard.
+    if (isBusy && !hasWakePhrase(trimmed, 'text')) return;
     void submit(trimmed, 'text');
     setText('');
     textRef.current?.focus();
@@ -129,10 +152,21 @@ export default function Input(): React.ReactElement {
   // ── Mic button derivations ─────────────────────────────────────────────────
 
   // The mic button is disabled when:
-  //   • model is still loading / loop is busy (general isDisabled)
+  //   • model is still loading/erroring (isModelBlocking)
   //   • mic permission is explicitly denied (micDenied)
+  // isBusy does NOT disable the mic — starting a capture while busy is how a
+  // spoken "Screen Agent stop" reaches submit() at all; the transcript effect
+  // above is what actually filters out non-wake-phrase speech while busy.
   // While actively listening we do NOT disable — the click should stop listening.
-  const micBtnDisabled = !isListening && (isDisabled || micDenied);
+  const micBtnDisabled = !isListening && (isModelBlocking || micDenied);
+
+  // Text field / Send button: busy blocks only non-wake-phrase text, computed
+  // per-keystroke against the field's current content (never the HTML
+  // `disabled` attribute on the text input itself — that would also block
+  // typing the wake phrase in the first place).
+  const trimmedText = text.trim();
+  const textBlockedByBusy = isBusy && !hasWakePhrase(trimmedText, 'text');
+  const sendDisabled = isModelBlocking || !trimmedText || textBlockedByBusy;
 
   // Aria label changes with state so a screen reader announces it correctly.
   const micLabel = isListening
@@ -149,7 +183,7 @@ export default function Input(): React.ReactElement {
       ? 'bg-green-500 text-white animate-pulse'
       : micDenied
         ? 'bg-gray-700 text-gray-500 opacity-60 cursor-not-allowed'
-        : isDisabled
+        : isModelBlocking
           ? 'bg-gray-700 text-gray-500 cursor-not-allowed opacity-50'
           : 'bg-gray-700 text-gray-300 hover:bg-gray-600 active:bg-gray-500',
   ].join(' ');
@@ -185,20 +219,20 @@ export default function Input(): React.ReactElement {
           value={text}
           onChange={(e) => setText(e.target.value)}
           onKeyDown={handleKeyDown}
-          disabled={isDisabled}
+          disabled={isModelBlocking}
           placeholder={
-            modelStatus !== 'ready'
+            isModelBlocking
               ? 'Loading model…'
               : isBusy
-                ? 'Processing…'
+                ? 'Say "Screen Agent stop" to interrupt…'
                 : 'Type a command…'
           }
           aria-label="Type your command"
-          aria-disabled={isDisabled}
+          aria-disabled={isModelBlocking}
           className={[
             'flex-1 rounded-xl px-3 py-2 text-base bg-gray-800 text-white',
             'border border-gray-600 focus:outline-none focus:ring-2 focus:ring-green-400',
-            isDisabled ? 'opacity-50 cursor-not-allowed' : '',
+            isModelBlocking ? 'opacity-50 cursor-not-allowed' : '',
           ].join(' ')}
         />
 
@@ -206,13 +240,13 @@ export default function Input(): React.ReactElement {
         <button
           type="button"
           onClick={handleSend}
-          disabled={isDisabled || !text.trim()}
-          aria-disabled={isDisabled || !text.trim()}
+          disabled={sendDisabled}
+          aria-disabled={sendDisabled}
           aria-label="Send command"
           className={[
             'flex-none w-10 h-10 rounded-full flex items-center justify-center text-lg',
             'transition-colors focus:outline-none focus:ring-2 focus:ring-green-400',
-            isDisabled || !text.trim()
+            sendDisabled
               ? 'bg-gray-700 text-gray-500 cursor-not-allowed'
               : 'bg-green-600 text-white hover:bg-green-500 active:bg-green-700',
           ].join(' ')}

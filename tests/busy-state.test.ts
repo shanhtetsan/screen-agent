@@ -36,42 +36,44 @@ beforeEach(() => {
 // ══════════════════════════════════════════════════════════════════════════════
 
 describe('busy-state — disabled logic', () => {
-  // The Input component derives isDisabled from the store state.
-  // These tests verify the logic contract without needing to mount React.
+  // The Input component derives its gating from modelStatus and isBusy.
+  // isModelBlocking (model not ready) is a hard gate on everything. isBusy is
+  // NOT a hard gate on the text field or mic anymore — see Input.tsx and
+  // tests/interruptDuringBusyLoop.test.ts for why: it must stay reachable so
+  // a wake-phrase self-control command ("Screen Agent stop") can get through
+  // while a task is running. Only Send-button/submit eligibility depends on
+  // isBusy, and only for non-wake-phrase text (hasWakePhrase check lives in
+  // voiceCommands.ts and is exercised directly there / in Input.tsx).
 
-  function isDisabled(modelStatus: string, loopStatus: string): boolean {
-    const isBusy = loopStatus === 'observing' || loopStatus === 'thinking' || loopStatus === 'acting';
-    return modelStatus !== 'ready' || isBusy;
+  function isModelBlocking(modelStatus: string): boolean {
+    return modelStatus !== 'ready';
   }
 
-  it('disabled when model is loading', () => {
-    expect(isDisabled('loading', 'idle')).toBe(true);
+  it('model-blocking when model is loading', () => {
+    expect(isModelBlocking('loading')).toBe(true);
   });
 
-  it('disabled when model errored', () => {
-    expect(isDisabled('error', 'idle')).toBe(true);
+  it('model-blocking when model errored', () => {
+    expect(isModelBlocking('error')).toBe(true);
   });
 
-  it('disabled when loop is observing', () => {
-    expect(isDisabled('ready', 'observing')).toBe(true);
+  it('not model-blocking when model is ready', () => {
+    expect(isModelBlocking('ready')).toBe(false);
   });
 
-  it('disabled when loop is thinking', () => {
-    expect(isDisabled('ready', 'thinking')).toBe(true);
-  });
-
-  it('disabled when loop is acting', () => {
-    expect(isDisabled('ready', 'acting')).toBe(true);
-  });
-
-  it('enabled only when model is ready AND loop is idle', () => {
-    expect(isDisabled('ready', 'idle')).toBe(false);
-  });
+  function isBusy(loopStatus: string): boolean {
+    return loopStatus === 'observing' || loopStatus === 'thinking' || loopStatus === 'acting';
+  }
 
   it('covers all loop busy states', () => {
-    for (const busy of ['observing', 'thinking', 'acting']) {
-      expect(isDisabled('ready', busy)).toBe(true);
+    for (const status of ['observing', 'thinking', 'acting']) {
+      expect(isBusy(status)).toBe(true);
     }
+  });
+
+  it('idle and done are not busy', () => {
+    expect(isBusy('idle')).toBe(false);
+    expect(isBusy('done')).toBe(false);
   });
 });
 

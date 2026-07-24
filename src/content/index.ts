@@ -1,6 +1,6 @@
 import { buildElementMap, mapToIndexedElements } from './extraction/elements';
 import { getContentRoot } from './extraction/domTree';
-import { extractHeadings } from './extraction/headings';
+import { extractHeadings, findNearestHeadingText } from './extraction/headings';
 import { extractSegments } from './extraction/segments';
 import { clickElement } from './actions/click';
 import { fillElement } from './actions/fill';
@@ -100,6 +100,16 @@ async function handleMessage(message: unknown): Promise<unknown> {
 
     case MessageType.GET_STATE: {
       return { url: location.href, title: document.title };
+    }
+
+    case MessageType.WHERE_AM_I: {
+      const headings = extractHeadings();
+      return {
+        url: location.href,
+        title: document.title,
+        nearestHeading: findNearestHeadingText(),
+        sectionCount: headings.length,
+      };
     }
 
     case MessageType.SCROLL_TO_ELEMENT: {

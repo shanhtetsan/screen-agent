@@ -63,14 +63,13 @@ export function _clearHeadingCache(): void {
   headingCacheValue = [];
 }
 
-export function extractHeadings(): Heading[] {
+// Shared candidate discovery + filtering, used by both extractHeadings() (which
+// maps to the serializable Heading shape) and findNearestHeadingText() (which
+// needs the live elements themselves to check viewport position). Keeping this
+// in one place avoids the two ever silently disagreeing on what counts as a
+// content heading.
+function collectHeadingElements(): Element[] {
   const root = getContentRoot();
-  const url = location.href;
-  if (root === headingCacheRoot && url === headingCacheUrl) {
-    return headingCacheValue;
-  }
-
-  const headings: Heading[] = [];
   const seen = new Set<Element>();
   const candidates: Element[] = [];
 
@@ -102,21 +101,51 @@ export function extractHeadings(): Heading[] {
     }
   }
 
-  for (const el of candidates) {
-    if (isInsideChrome(el)) continue;
-    if (!isHeadingVisible(el)) continue;
-    const text = getCleanText(el);
-    if (!text) continue;
-    headings.push({
-      level: parseInt(el.tagName[1], 10),
-      text,
-      xpath: getXPath(el),
-      ...(el.id ? { elementId: el.id } : {}),
-    });
+  return candidates.filter(
+    (el) => !isInsideChrome(el) && isHeadingVisible(el) && getCleanText(el),
+  );
+}
+
+export function extractHeadings(): Heading[] {
+  const root = getContentRoot();
+  const url = location.href;
+  if (root === headingCacheRoot && url === headingCacheUrl) {
+    return headingCacheValue;
   }
+
+  const headings: Heading[] = collectHeadingElements().map((el) => ({
+    level: parseInt(el.tagName[1], 10),
+    text: getCleanText(el),
+    xpath: getXPath(el),
+    ...(el.id ? { elementId: el.id } : {}),
+  }));
 
   headingCacheRoot = root;
   headingCacheUrl = url;
   headingCacheValue = headings;
   return headings;
+}
+
+// "Where am I" support — the heading for the section the user has scrolled
+// into, i.e. the last heading whose top edge has crossed above the viewport
+// top (with a small allowance for sticky headers). Falls back to the first
+// heading on the page if none has been scrolled past yet, and to null if the
+// page has no headings at all.
+const SCROLLSPY_TOP_OFFSET = 80;
+
+export function findNearestHeadingText(): string | null {
+  const elements = collectHeadingElements();
+  if (elements.length === 0) return null;
+
+  let nearest: Element | null = null;
+  let nearestTop = -Infinity;
+  for (const el of elements) {
+    const top = el.getBoundingClientRect().top;
+    if (top <= SCROLLSPY_TOP_OFFSET && top > nearestTop) {
+      nearest = el;
+      nearestTop = top;
+    }
+  }
+
+  return getCleanText(nearest ?? elements[0]);
 }
