@@ -8,6 +8,29 @@ directly in your browser using WebGPU.
 
 ---
 
+## How it's built
+
+```
+Side panel (React + TypeScript)          Web page
+  components  ─┐                          content script
+  Zustand store ├─ useLoop ─▶ agent loop ──▶ numbered list of clickable elements
+  hooks        ─┘   (plain TS, no React)  ◀── click / type / scroll results
+                         │
+                   Qwen2.5-3B in the browser (WebLLM + WebGPU)
+```
+
+- **UI:** React + TypeScript (strict). 17 components, one Zustand store, and custom hooks
+  (`useLoop`, `useVoice`, `useAnnounce`, `useTabHistory`, …).
+- **Agent loop:** plain TypeScript in `src/agent/`, kept out of React so it can be tested on its own.
+  Each step reads the page, asks the model for one action, runs it, and checks the result.
+- **Model output:** the model replies in JSON. It is parsed strictly, repaired if slightly broken,
+  then validated with Zod before anything runs.
+- **Page access:** the content script gives the model a numbered list of elements; the model
+  picks a number, never touching the page directly.
+- **Tests:** 700+ unit tests.
+
+---
+
 ## Features
 
 | Feature | What it does |
