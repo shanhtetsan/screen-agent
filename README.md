@@ -10,13 +10,19 @@ directly in your browser using WebGPU.
 
 ## How it's built
 
-```
-Side panel (React + TypeScript)          Web page
-  components  ─┐                          content script
-  Zustand store ├─ useLoop ─▶ agent loop ──▶ numbered list of clickable elements
-  hooks        ─┘   (plain TS, no React)  ◀── click / type / scroll results
-                         │
-                   Qwen2.5-3B in the browser (WebLLM + WebGPU)
+```mermaid
+flowchart LR
+    U([User asks by voice or text]) --> SP
+    subgraph SP [Side panel · React + TypeScript]
+        C[Components] --- S[(Zustand store)]
+        H[Hooks: useLoop, useVoice] --- S
+    end
+    SP -->|task| L[Agent loop<br/>plain TypeScript]
+    L -->|page + task| M[Qwen2.5-3B<br/>runs in the browser]
+    M -->|JSON action| V{Check it<br/>parse · repair · Zod}
+    V -->|click / type / scroll| CS[Content script]
+    CS <--> P[Web page]
+    CS -->|result + numbered elements| L
 ```
 
 - **UI:** React + TypeScript (strict). 17 components, one Zustand store, and custom hooks
